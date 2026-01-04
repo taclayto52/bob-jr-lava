@@ -42,18 +42,16 @@ tasks.register('dockerBuild', Exec) {
             '.'
 }
 
-tasks.register('dockerPublish', Exec) {
-    dependsOn('dockerBuild')
-    commandLine 'docker', 'image', 'push',
-            "us-central1-docker.pkg.dev/vocal-pathway-313217/private-docker-repo/bob-jr-lava:${project.version}"
-}
 
-tasks.register('dockerPublishLatest', Exec) {
-    dependsOn('dockerBuild')
-    commandLine 'docker', 'image', 'push',
-            'us-central1-docker.pkg.dev/vocal-pathway-313217/private-docker-repo/bob-jr-lava:latest'
+tasks.register('dockerPush', Exec) {
+    dependsOn(shadowJar)
+    commandLine 'docker', 'buildx', 'build',
+            '--platform', 'linux/amd64,linux/arm64',
+            '--build-arg', "PROJECT_VERSION=${project.version}",
+            '-t', "us-central1-docker.pkg.dev/vocal-pathway-313217/private-docker-repo/bob-jr-lava:${project.version}",
+            '-t', 'us-central1-docker.pkg.dev/vocal-pathway-313217/private-docker-repo/bob-jr-lava:latest',
+            '--push', '.'
 }
-
 
 dependencies {
     implementation platform('com.google.cloud:libraries-bom:20.9.0')
@@ -66,7 +64,8 @@ dependencies {
     implementation group: 'dev.lavalink.youtube', name: 'common', version: '1.16.0'
     implementation group: 'dev.arbjerg', name: 'lavaplayer-natives', version: '2.2.4'
     implementation group: 'com.google.cloud', name: 'google-cloud-texttospeech', version: '1.4.1'
-    implementation 'com.google.cloud:google-cloud-logging-logback:0.131.9-alpha'
+    implementation 'com.google.cloud:google-cloud-logging-logback:0.132.20-alpha'
+    implementation 'io.grpc:grpc-xds:1.77.0'
 
     implementation 'com.google.cloud:google-cloud-secretmanager'
 
@@ -81,6 +80,11 @@ shadowJar {
 
     // add sound files via the Dockerfile process
     exclude "/soundFiles/*"
+
+    // Explicitly configure manifest from application plugin
+    manifest {
+        attributes 'Main-Class': application.mainClass.get()
+    }
 }
 
 test {

@@ -6,14 +6,9 @@ import java.io.IOException;
 public class TextToSpeechTest {
 
     @Test
-    public void verifyTextToSpeech() {
-        try {
-            TextToSpeech textToSpeech = new TextToSpeech();
-            textToSpeech.synthesizeText("ERROR ERROR ERROR!");
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
-
+    public void verifyTextToSpeech() throws IOException{
+        TextToSpeech textToSpeech = new TextToSpeech();
+        textToSpeech.synthesizeText("ERROR ERROR ERROR!");
     }
 
 }

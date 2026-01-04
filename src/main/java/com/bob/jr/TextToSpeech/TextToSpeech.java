@@ -26,8 +26,8 @@ public class TextToSpeech {
         return Mono.just(synthesizeText(member, text));
     }
 
-    public String synthesizeText(final String text) {
-        return synthesizeText(null, text);
+    public void synthesizeText(final String text) {
+        synthesizeText(null, text);
     }
 
     public String synthesizeText(final Member member, final String text) {
@@ -45,22 +45,23 @@ public class TextToSpeech {
             return this.getClass().getClassLoader().getResource("/soundFiles/oom.opus").getFile();
         }
 
-        final OutputStream out;
-        String fileLocation = null;
-        try {
-            final File file = new File("output.opus");
-            fileLocation = file.getPath();
-            out = new FileOutputStream(file);
+        final var file = new File("output.opus");
+        var fileLocation = file.getPath();
+        try (final var out = new FileOutputStream(file)) {
             out.write(audioContents.toByteArray());
             System.out.println("Audio content written to file \"output.opus\"");
-        } catch (final FileNotFoundException e) {
-            e.printStackTrace();
         } catch (final IOException e) {
-            e.printStackTrace();
+            logger.error("IOError during text synthesis: {}", e.getMessage());
         }
 
         if (fileLocation.isEmpty()) {
-            fileLocation = this.getClass().getClassLoader().getResource("/soundFiles/ERROR.opus").getFile();
+            try {
+                fileLocation = this.getClass().getClassLoader().getResource("/soundFiles/ERROR.opus").getFile();
+            } catch (final NullPointerException npe) {
+                logger.error("Error getting error sound file: {}", npe.getMessage());
+                fileLocation = null;
+            }
+
         }
 
         return fileLocation;

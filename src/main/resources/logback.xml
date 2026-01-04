@@ -3,6 +3,7 @@
     <logger name="reactor" level="INFO"/>
     <logger name="discord4j.voice.LocalVoiceReceiveTask" level="OFF"/>
     <logger name="discord4j.voice.PacketTransformer" level="OFF"/>
+    <logger name="com.google.cloud.logging" level="WARN" />
 
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>

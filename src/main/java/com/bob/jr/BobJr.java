@@ -25,6 +25,10 @@ import discord4j.core.event.domain.message.MessageCreateEvent;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Role;
 import discord4j.voice.AudioProvider;
+import io.grpc.LoadBalancerRegistry;
+import io.grpc.NameResolverRegistry;
+import io.grpc.internal.DnsNameResolverProvider;
+import io.grpc.internal.PickFirstLoadBalancerProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
@@ -50,6 +54,20 @@ public class BobJr {
     private static String botName;
     private static String botNickName;
 
+    // registering load balancing providers
+    static {
+        // Set these properties FIRST, before any other initialization
+        System.setProperty("io.grpc.internal.USE_DNS_FOR_XDS", "true");
+        System.setProperty("io.grpc.internal.DISABLE_XDS", "true");
+        System.setProperty("GRPC_XDS_BOOTSTRAP", "");
+
+        // Then register your load balancers
+        LoadBalancerRegistry.getDefaultRegistry()
+                .register(new PickFirstLoadBalancerProvider());
+
+        NameResolverRegistry.getDefaultRegistry()
+                .register(new DnsNameResolverProvider());
+    }
     static {
         commands.put("ping", intent -> intent.messageCreateEvent().getMessage()
                 .getChannel()
