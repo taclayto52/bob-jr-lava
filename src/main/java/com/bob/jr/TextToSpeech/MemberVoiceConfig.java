@@ -15,14 +15,17 @@ public class MemberVoiceConfig {
     private final VoiceSelectionParams.Builder voiceSelectionParamsBuilder;
     private final AudioConfig.Builder audioConfigBuilder;
 
-    private static final String defaultVoiceString = "en-US-Standard-A";
+//    private static final String defaultVoiceString = "cmn-CN-Chirp3-HD-Achernar";
+    private static final String defaultVoiceString = "pl-PL-Chirp3-HD-Fenrir";
     private static final VoiceSelectionParams.Builder defaultVoiceSelectionParamsBuilder = VoiceSelectionParams.newBuilder()
-            .setLanguageCode("en-us")
+            .setLanguageCode("pl-pl")
             .setName(defaultVoiceString)
-            .setSsmlGender(SsmlVoiceGender.NEUTRAL);
+            .setSsmlGender(SsmlVoiceGender.FEMALE);
     private static final VoiceSelectionParams defaultVoiceSelectionParams = defaultVoiceSelectionParamsBuilder.build();
     private static final AudioConfig.Builder defaultAudioConfigBuilder = AudioConfig.newBuilder().setAudioEncoding(AudioEncoding.OGG_OPUS);
-    private static final AudioConfig defaultAudioConfig = defaultAudioConfigBuilder.build();
+    private static final AudioConfig defaultAudioConfig = defaultAudioConfigBuilder
+            .setSpeakingRate(0.75)
+            .build();
 
     public MemberVoiceConfig() {
         this(defaultVoiceSelectionParams, defaultAudioConfig);
