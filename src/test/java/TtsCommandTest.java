@@ -14,6 +14,7 @@ import discord4j.core.spec.AudioChannelJoinSpec;
 import discord4j.voice.VoiceConnection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.io.IOException;
@@ -77,6 +78,7 @@ public class TtsCommandTest {
     private static VoiceConnection connection(final boolean connected) {
         final var connection = mock(VoiceConnection.class);
         when(connection.isConnected()).thenReturn(Mono.just(connected));
+        when(connection.events()).thenReturn(Flux.never());
         return connection;
     }
 

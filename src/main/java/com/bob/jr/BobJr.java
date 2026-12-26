@@ -287,6 +287,10 @@ public class BobJr {
         commands.put("pitch", voiceCommands::pitchCommand);
         commands.put("speaking-rate", voiceCommands::speakingRate);
 
+        // answer to "Hey Bob"
+        commands.put("listen", voiceCommands::listenCommand);
+        commands.put("stop-listen", voiceCommands::stopListenCommand);
+
         // tts
         commands.put("tts", voiceCommands::ttsCommand);
         return voiceCommands;
