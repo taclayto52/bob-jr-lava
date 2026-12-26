@@ -34,6 +34,8 @@ public class VoiceListener extends AudioReceiver {
     private final Map<Integer, Snowflake> usersByStream = new ConcurrentHashMap<>();
     private final Disposable.Swap events = Disposables.swap();
     private VoiceConnection connection;
+    // so the logs show whether audio is getting through
+    private volatile boolean heardAnything;
 
     /**
      * @param opusConsumer called on a network thread, so it must not block
@@ -43,12 +45,19 @@ public class VoiceListener extends AudioReceiver {
         this.opusConsumer = opusConsumer;
     }
 
-    public void optIn(final Snowflake userId) {
-        optedIn.add(userId);
+    /**
+     * @return false if they already had
+     */
+    public boolean optIn(final Snowflake userId) {
+        return optedIn.add(userId);
     }
 
     public void optOut(final Snowflake userId) {
         optedIn.remove(userId);
+    }
+
+    public void optOutEveryone() {
+        optedIn.clear();
     }
 
     public boolean isListeningTo(final Snowflake userId) {
@@ -67,6 +76,7 @@ public class VoiceListener extends AudioReceiver {
             return;
         }
         connection = newConnection;
+        heardAnything = false;
         usersByStream.clear();
         events.update(newConnection.events().subscribe(event -> {
             if (event instanceof Ready) {
@@ -105,6 +115,10 @@ public class VoiceListener extends AudioReceiver {
         packet.position(RTP_HEADER_LENGTH + 4 * contributors + (hasExtension ? 4 : 0));
         final byte[] opus = new byte[packet.remaining()];
         packet.get(opus);
+        if (!heardAnything) {
+            heardAnything = true;
+            logger.info("Receiving voice audio in server {}", guildId.asString());
+        }
         opusConsumer.accept(new Speaker(guildId, userId), opus);
     }
 

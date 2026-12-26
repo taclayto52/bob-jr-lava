@@ -43,7 +43,7 @@ public class VoiceCommands implements CommandRegistrar {
     private final String STOP_LISTEN_COMMAND_HOOK = "stop-listen";
 
     private static final String LISTENING_MESSAGE = """
-            :ear: %s, I'm listening for you to say "Hey Bob", until you use `/stop-listen` or I restart. \
+            :ear: %s, I'm listening for you to say "Hey Bob", until someone uses `/leave` or you use `/stop-listen`. \
             I ignore everyone who hasn't asked me to listen, and I don't record anything.""";
     private static final String STOPPED_LISTENING_MESSAGE = ":see_no_evil: %s, I've stopped listening to you.";
 

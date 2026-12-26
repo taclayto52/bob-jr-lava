@@ -93,6 +93,7 @@ public class BasicCommands implements CommandRegistrar {
     }
 
     public Mono<Void> leaveCommandFunction(Snowflake guildSnowflake) {
+        serverResources.stopListeningToEveryone(guildSnowflake);
         serverResources.scheduler(guildSnowflake).clear();
         // completes without doing anything if the bot isn't in a voice channel
         return serverResources.gatewayClient().getMemberById(guildSnowflake, serverResources.gatewayClient().getSelfId())

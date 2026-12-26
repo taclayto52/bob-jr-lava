@@ -1,5 +1,9 @@
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.core.spi.FilterReply;
 import com.bob.jr.TextToSpeech.TextToSpeech;
 import com.bob.jr.listening.Speaker;
+import com.bob.jr.listening.VoiceErrorLimiter;
 import com.bob.jr.listening.VoiceListener;
 import com.bob.jr.listening.WakePhraseSpotter;
 import com.bob.jr.utils.ServerResources;
@@ -29,6 +33,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -51,6 +56,14 @@ public class WakePhraseTest {
 
     private final Sinks.Many<VoiceGatewayEvent> events = Sinks.many().multicast().directBestEffort();
     private final VoiceConnection connection = mock(VoiceConnection.class);
+    private final GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+    private final VoiceConnectionRegistry registry = mock(VoiceConnectionRegistry.class);
+    private final VoiceChannel channel = mock(VoiceChannel.class);
+    private final Member member = mock(Member.class);
+    private final VoiceState voiceState = mock(VoiceState.class);
+    private final TextToSpeech textToSpeech = mock(TextToSpeech.class);
+    @TempDir
+    private Path directory;
     private final List<byte[]> heard = new ArrayList<>();
     private final VoiceListener listener = new VoiceListener(SERVER, (speaker, opus) -> heard.add(opus));
 
@@ -93,7 +106,7 @@ public class WakePhraseTest {
         final var bob = new Speaker(SERVER, USER);
         final var rob = new Speaker(SERVER, Snowflake.of(4));
 
-        spotter.accept(rob, new byte[]{1, 2, 3}); // not valid, and mustn't stop it working
+        spotter.accept(rob, new byte[]{3, 0}); // claims to hold no frames, which is invalid, and mustn't stop it working
         for (final byte[] opus : speech("hey-rob")) {
             spotter.accept(rob, opus);
         }
@@ -149,13 +162,23 @@ public class WakePhraseTest {
     }
 
     @Test
-    public void saysHiWhenInvoked(@TempDir final Path directory) throws Exception {
-        final var client = mock(GatewayDiscordClient.class);
-        final var registry = mock(VoiceConnectionRegistry.class);
-        final var channel = mock(VoiceChannel.class);
-        final var member = mock(Member.class);
-        final var voiceState = mock(VoiceState.class);
-        final var textToSpeech = mock(TextToSpeech.class);
+    public void followsEachNewConnection() {
+        listener.optIn(USER);
+        listener.follow(mockConnection(Sinks.many().multicast().directBestEffort()));
+        listener.follow(connection);
+        events.tryEmitNext(new Speaking(USER.asString(), STREAM, true));
+        send(listener, 0x80, new byte[0], new byte[]{1});
+
+        assertEquals(1, heard.size());
+    }
+
+    private static VoiceConnection mockConnection(final Sinks.Many<VoiceGatewayEvent> events) {
+        final var connection = mock(VoiceConnection.class);
+        when(connection.events()).thenReturn(events.asFlux());
+        return connection;
+    }
+
+    private ServerResources joinableServer() throws IOException {
         when(client.getVoiceConnectionRegistry()).thenReturn(registry);
         when(registry.getVoiceConnection(SERVER)).thenReturn(Mono.just(connection));
         doReturn(Mono.just(channel)).when(client).getChannelById(CHANNEL);
@@ -168,22 +191,40 @@ public class WakePhraseTest {
         when(channel.getVoiceConnection()).thenReturn(Mono.empty());
         when(channel.join(any(AudioChannelJoinSpec.class))).thenReturn(Mono.just(connection));
         when(channel.sendConnectVoiceState(anyBoolean(), anyBoolean())).thenReturn(Mono.empty());
-        when(textToSpeech.synthesizeText(member, "Hi")).thenReturn(Tracks.writeFile(directory, "hi", 60_000));
-        final var resources = new ServerResources(client, Tracks.playerManager(), textToSpeech);
+        when(textToSpeech.synthesizeText(member, "Hi")).thenAnswer(call -> Tracks.writeFile(directory, "hi", 60_000));
+        return new ServerResources(client, Tracks.playerManager(), textToSpeech);
+    }
 
-        resources.startListening(member).block(TIMEOUT);
-
+    private AudioChannelJoinSpec lastJoin() {
         final var joined = ArgumentCaptor.forClass(AudioChannelJoinSpec.class);
-        verify(channel).join(joined.capture());
-        assertTrue(joined.getValue().selfDeaf());
-        verify(channel).sendConnectVoiceState(false, false);
+        verify(channel, atLeastOnce()).join(joined.capture());
+        return joined.getValue();
+    }
 
+    private void sayHeyBob(final AudioReceiver receiver) throws IOException {
         events.tryEmitNext(new Speaking(USER.asString(), STREAM, true));
         for (final byte[] opus : speech("hey-bob")) {
-            send(joined.getValue().receiver(), opus);
+            send(receiver, opus);
         }
+    }
+
+    private void assertLastDeafened(final boolean deafened) {
+        final var states = ArgumentCaptor.forClass(Boolean.class);
+        verify(channel, atLeastOnce()).sendConnectVoiceState(eq(false), states.capture());
+        assertEquals(deafened, states.getValue());
+    }
+
+    @Test
+    public void saysHiWhenInvoked() throws Exception {
+        final var resources = joinableServer();
+
+        resources.startListening(member).block(TIMEOUT);
+        assertFalse(lastJoin().selfDeaf());
+        assertLastDeafened(false);
+
+        sayHeyBob(lastJoin().receiver());
         verify(textToSpeech, timeout(TIMEOUT.toMillis())).synthesizeText(member, "Hi");
-        final var provider = joined.getValue().provider();
+        final var provider = lastJoin().provider();
         final long deadline = System.nanoTime() + TIMEOUT.toNanos();
         while (!provider.provide() && System.nanoTime() < deadline) {
             Thread.sleep(20);
@@ -191,19 +232,79 @@ public class WakePhraseTest {
         assertTrue(provider.getBuffer().remaining() > 0);
 
         resources.stopListening(member).block(TIMEOUT);
-        verify(channel).sendConnectVoiceState(false, true);
+        assertLastDeafened(true);
     }
 
     @Test
-    public void doesNotListenIfItCannotAnswerOrJoin() {
-        final var member = mock(Member.class);
-        when(member.getGuildId()).thenReturn(SERVER);
-        when(member.getId()).thenReturn(USER);
-        when(member.getVoiceState()).thenReturn(Mono.empty());
+    public void saysNothingToSomeoneWhoHasJustOptedOut() throws Exception {
+        final var resources = joinableServer();
+        resources.startListening(member).block(TIMEOUT);
 
-        assertThrows(UserFacingException.class,
-                () -> new ServerResources(null, Tracks.playerManager(), null).startListening(member).block(TIMEOUT));
-        assertThrows(UserFacingException.class,
-                () -> new ServerResources(null, Tracks.playerManager(), mock(TextToSpeech.class)).startListening(member).block(TIMEOUT));
+        // the phrase is only recognised once they pause, which is after they opt out here
+        sayHeyBob(lastJoin().receiver());
+        resources.stopListening(member).block(TIMEOUT);
+
+        verify(textToSpeech, after(2000).never()).synthesizeText(any(), any());
+    }
+
+    @Test
+    public void stoppingWhileStillJoiningWins() throws Exception {
+        final var resources = joinableServer();
+        final var joining = Sinks.<VoiceConnection>one();
+        when(channel.join(any(AudioChannelJoinSpec.class))).thenReturn(joining.asMono());
+
+        final var listening = resources.startListening(member).toFuture();
+        verify(channel, timeout(TIMEOUT.toMillis())).join(any(AudioChannelJoinSpec.class));
+        resources.stopListening(member).block(TIMEOUT);
+        joining.tryEmitValue(connection);
+
+        final var error = assertThrows(ExecutionException.class, () -> listening.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS));
+        assertInstanceOf(UserFacingException.class, error.getCause());
+        assertLastDeafened(true);
+    }
+
+    @Test
+    public void failingToJoinOnlyOptsOutSomeoneNew() throws Exception {
+        final var resources = joinableServer();
+        doReturn(Mono.empty()).when(member).getVoiceState();
+        assertThrows(UserFacingException.class, () -> resources.startListening(member).block(TIMEOUT));
+        assertLastDeafened(true);
+
+        doReturn(Mono.just(voiceState)).when(member).getVoiceState();
+        resources.startListening(member).block(TIMEOUT);
+        doReturn(Mono.empty()).when(member).getVoiceState();
+        assertThrows(UserFacingException.class, () -> resources.startListening(member).block(TIMEOUT));
+        assertLastDeafened(false);
+    }
+
+    @Test
+    public void comesBackDeafenedAfterLeaving() throws Exception {
+        final var resources = joinableServer();
+        resources.startListening(member).block(TIMEOUT);
+        resources.stopListeningToEveryone(SERVER);
+        resources.joinMemberChannel(member).block(TIMEOUT);
+
+        assertTrue(lastJoin().selfDeaf());
+    }
+
+    @Test
+    public void doesNotListenIfItCannotAnswer() throws Exception {
+        joinableServer();
+        final var resources = new ServerResources(client, Tracks.playerManager(), null);
+
+        assertThrows(UserFacingException.class, () -> resources.startListening(member).block(TIMEOUT));
+        verify(channel, never()).join(any(AudioChannelJoinSpec.class));
+        assertLastDeafened(true);
+    }
+
+    @Test
+    public void repeatedAudioErrorsAreLoggedOnce() {
+        final var limiter = new VoiceErrorLimiter();
+        final var context = new LoggerContext();
+        final var voice = context.getLogger("discord4j.voice.PacketTransformer");
+
+        assertEquals(FilterReply.NEUTRAL, limiter.decide(null, voice, Level.ERROR, "failed", null, null));
+        assertEquals(FilterReply.DENY, limiter.decide(null, voice, Level.ERROR, "failed", null, null));
+        assertEquals(FilterReply.NEUTRAL, limiter.decide(null, context.getLogger("other"), Level.ERROR, "failed", null, null));
     }
 }
