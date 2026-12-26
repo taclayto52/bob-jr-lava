@@ -102,13 +102,12 @@ public class BasicCommands implements CommandRegistrar {
 
     public Mono<Void> leaveCommandFunction(Snowflake guildSnowflake) {
         serverResources.trackScheduler().clearCurrentTrackPlaylist();
-        Optional<VoiceState> voiceStateOptional = Optional.ofNullable(serverResources.gatewayClient().getMemberById(guildSnowflake, serverResources.gatewayClient().getSelfId())
-                .block()
-                .getVoiceState()
-                .block());
-        return voiceStateOptional.orElseThrow().getChannel().block()
-                .getVoiceConnection().block()
-                .disconnect().then();
+        // completes without doing anything if the bot isn't in a voice channel
+        return serverResources.gatewayClient().getMemberById(guildSnowflake, serverResources.gatewayClient().getSelfId())
+                .flatMap(Member::getVoiceState)
+                .flatMap(VoiceState::getChannel)
+                .flatMap(channel -> channel.getVoiceConnection())
+                .flatMap(voiceConnection -> voiceConnection.disconnect());
     }
 
     public Mono<Void> leaveCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
@@ -130,7 +129,7 @@ public class BasicCommands implements CommandRegistrar {
 
     public Mono<Void> stopCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
         stopCommandFunction();
-        return Mono.empty();
+        return applicationCommandInteractionEvent.reply("Stopped!").then();
     }
 
     // just stop for god's sake

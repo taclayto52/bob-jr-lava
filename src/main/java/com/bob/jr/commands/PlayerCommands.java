@@ -124,30 +124,26 @@ public class PlayerCommands implements CommandRegistrar {
 
     public Mono<Void> volumeCommand(final Intent intent) {
         final var volumeString = intent.intentContext();
-        final var channel = intent.messageCreateEvent().getMessage().getChannel().block();
+        final Integer volume = volumeString != null ? Integer.valueOf(volumeString.split(" ")[0]) : null;
 
-        var volume = -1;
-        if (volumeString != null) {
-            volume = Integer.parseInt(volumeString.split(" ")[0]);
-        }
-
-        return volumeFunction(channel, volume);
+        return intent.messageCreateEvent().getMessage().getChannel()
+                .flatMap(channel -> channel.createMessage(volumeFunction(volume)))
+                .then();
     }
 
     public Mono<Void> volumeCommand(final ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        final var volume = getApplicationOptionLong(applicationCommandInteractionEvent, SET_VOLUME_OPTION);
-        final var channel = applicationCommandInteractionEvent.getInteraction().getChannel().block();
+        final Integer volume = findApplicationOption(applicationCommandInteractionEvent, SET_VOLUME_OPTION)
+                .map(value -> (int) value.asLong())
+                .orElse(null);
 
-        return volumeFunction(channel, (int) volume);
+        return applicationCommandInteractionEvent.reply(volumeFunction(volume)).then();
     }
 
-    public Mono<Void> volumeFunction(MessageChannel messageChannel, int volume) {
-        if (volume != -1) {
+    private String volumeFunction(final Integer volume) {
+        if (volume != null) {
             serverResources.audioPlayer().setVolume(volume);
-        } else {
-            volume = serverResources.audioPlayer().getVolume();
         }
-        return messageChannel.createMessage(String.format("Volume set at %s", volume)).then();
+        return String.format("Volume set at %s", serverResources.audioPlayer().getVolume());
     }
 
     public Mono<Void> playCommand(final Intent intent) {

@@ -2,7 +2,11 @@ package com.bob.jr.utils;
 
 import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEvent;
 
+import discord4j.core.object.command.ApplicationCommandInteractionOption;
+import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
+
 import java.util.NoSuchElementException;
+import java.util.Optional;
 
 public interface ApplicationCommandUtil {
 
@@ -31,6 +35,17 @@ public interface ApplicationCommandUtil {
                 .getOption(optionName).orElseThrow()
                 .getValue().orElseThrow()
                 .asLong();
+    }
+
+    /**
+     * Value of an option the user may have left out.
+     */
+    static Optional<ApplicationCommandInteractionOptionValue> findApplicationOption(final ApplicationCommandInteractionEvent applicationCommandInteractionEvent,
+                                                                                    final String optionName) {
+        return applicationCommandInteractionEvent
+                .getInteraction().getCommandInteraction()
+                .flatMap(commandInteraction -> commandInteraction.getOption(optionName))
+                .flatMap(ApplicationCommandInteractionOption::getValue);
     }
 
 }

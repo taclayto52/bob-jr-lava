@@ -9,8 +9,8 @@ COPY build/resources/main/soundFiles/percussion/readme.txt build/resources/main/
 COPY logging.properties /app/logging.properties
 ENV GRPC_XDS_BOOTSTRAP=""
 
-ADD google-auth.json /opt/bob-jr/google-auth.json
-ENV GOOGLE_APPLICATION_CREDENTIALS="/opt/bob-jr/google-auth.json"
+# Google credentials are never baked in: on GCE the VM's service account is used automatically.
+# Elsewhere, mount a key file and set GOOGLE_APPLICATION_CREDENTIALS at runtime.
 
 # install openJDK 14
 RUN apt-get update

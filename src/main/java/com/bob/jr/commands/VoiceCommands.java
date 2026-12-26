@@ -8,10 +8,10 @@ import com.bob.jr.utils.ServerResources;
 import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEvent;
 import discord4j.core.object.VoiceState;
 import discord4j.core.object.command.ApplicationCommand;
+import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.command.ApplicationCommandOption;
 import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
-import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.discordjson.json.ApplicationCommandOptionData;
 import discord4j.discordjson.json.ApplicationCommandRequest;
@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static com.bob.jr.utils.ApplicationCommandUtil.findApplicationOption;
 import static com.bob.jr.utils.ApplicationCommandUtil.getApplicationOptionString;
 
 public class VoiceCommands implements CommandRegistrar {
@@ -43,8 +44,8 @@ public class VoiceCommands implements CommandRegistrar {
     private final String VOICES_COMMAND_LANGUAGE_OPTION = "voices_language";
     private final String PITCH_COMMAND_SET_OPTION = "pitch_set";
 
-    private final String PITCH_COMMAND_OPTION_UP = "pitch_up";
-    private final String PITCH_COMMAND_OPTION_DOWN = "pitch_down";
+    private static final String PITCH_COMMAND_OPTION_UP = "pitch_up";
+    private static final String PITCH_COMMAND_OPTION_DOWN = "pitch_down";
 
     public VoiceCommands(ServerResources serverResources, CommandStore commandStore) {
         this.serverResources = serverResources;
@@ -115,18 +116,23 @@ public class VoiceCommands implements CommandRegistrar {
     }
 
     public Mono<Void> voicesCommand(Intent intent) {
-        final var channel = intent.messageCreateEvent().getMessage().getChannel().blockOptional().orElseThrow();
-        return voicesFunction(channel, intent.intentContext());
+        return intent.messageCreateEvent().getMessage().getChannel()
+                .flatMap(channel -> voicesFunction(intent.intentContext()).flatMap(channel::createMessage))
+                .then();
     }
 
     public Mono<Void> voicesCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        final var channel = applicationCommandInteractionEvent.getInteraction().getChannel().blockOptional().orElseThrow();
-        return voicesFunction(channel, getApplicationOptionString(applicationCommandInteractionEvent, VOICES_COMMAND_LANGUAGE_OPTION));
+        final var language = findApplicationOption(applicationCommandInteractionEvent, VOICES_COMMAND_LANGUAGE_OPTION)
+                .map(ApplicationCommandInteractionOptionValue::asString)
+                .orElse(null);
+        return voicesFunction(language)
+                .flatMap(voices -> applicationCommandInteractionEvent.reply(voices))
+                .then();
     }
 
-    public Mono<Void> voicesFunction(final MessageChannel messageChannel, final String messageContext) {
-        return Mono.just(messageChannel.createMessage(serverResources.textToSpeech().getListOfVoices(messageContext)))
-                .then();
+    private Mono<String> voicesFunction(final String language) {
+        return Mono.fromCallable(() -> serverResources.textToSpeech().getListOfVoices(language))
+                .map(voices -> voices.isEmpty() ? "No voices found for that language." : LimitsHelper.truncateList(voices, LimitsHelper.MESSAGE_LIMIT));
     }
 
     public Mono<Void> myVoiceAll(Intent intent) {
@@ -169,26 +175,26 @@ public class VoiceCommands implements CommandRegistrar {
     }
 
     public Mono<Void> pitchCommand(Intent intent) {
-        return Mono.justOrEmpty(intent.messageCreateEvent().getMessage())
-                .flatMap(Message::getChannel)
-                .flatMap(channel -> {
-                    Member member = intent.messageCreateEvent().getMember().get();
-                    return pitchFunction(member, channel, Optional.ofNullable(intent.intentContext()));
-                })
+        final var member = intent.messageCreateEvent().getMember().orElseThrow();
+        return intent.messageCreateEvent().getMessage().getChannel()
+                .flatMap(channel -> channel.createMessage(pitchFunction(member, Optional.ofNullable(intent.intentContext()))))
                 .then();
     }
 
     public Mono<Void> pitchCommand(final ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        return Mono.justOrEmpty(applicationCommandInteractionEvent.getInteraction().getChannel())
-                .flatMap(channel -> {
-                    final var member = applicationCommandInteractionEvent.getInteraction().getMember().get();
-                    final var pitchOption = getApplicationOptionString(applicationCommandInteractionEvent, PITCH_COMMAND_SET_OPTION);
-                    return pitchFunction(member, channel.block(), Optional.ofNullable(pitchOption));
-                })
-                .then();
+        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        // the registered choices are "pitch_up" and "pitch_down"; pitchFunction expects "up" and "down"
+        final var pitchValue = findApplicationOption(applicationCommandInteractionEvent, PITCH_COMMAND_SET_OPTION)
+                .map(ApplicationCommandInteractionOptionValue::asString)
+                .map(choice -> switch (choice) {
+                    case PITCH_COMMAND_OPTION_UP -> "up";
+                    case PITCH_COMMAND_OPTION_DOWN -> "down";
+                    default -> choice;
+                });
+        return applicationCommandInteractionEvent.reply(pitchFunction(member, pitchValue)).then();
     }
 
-    public Mono<Void> pitchFunction(final Member member, final MessageChannel channel, final Optional<String> pitchValueOp) {
+    private String pitchFunction(final Member member, final Optional<String> pitchValueOp) {
         final String defaultValue = "DEFAULT_VALUE";
         final String pitchValue = pitchValueOp.orElse(defaultValue);
         final var tts = serverResources.textToSpeech();
@@ -218,7 +224,7 @@ public class VoiceCommands implements CommandRegistrar {
         tts.getMemberVoice(member).rebuildAudioConfig();
         stringBuilder.append(String.format("Current pitch value: %s",
                 tts.getMemberVoice(member).getAudioConfig().getPitch()));
-        return channel.createMessage(stringBuilder.toString()).then();
+        return stringBuilder.toString();
     }
 
     public Mono<Void> speakingRate(Intent intent) {

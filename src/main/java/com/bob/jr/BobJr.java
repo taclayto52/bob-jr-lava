@@ -257,10 +257,9 @@ public class BobJr {
 
         // application command handlers
         client.getEventDispatcher().on(ApplicationCommandInteractionEvent.class)
-                .flatMap(applicationCommandInteractionEvent -> {
-                    final var applicationCommand = getRegisteredCommandAction(applicationCommandInteractionEvent).orElseThrow();
-                    return applicationCommand.execute(applicationCommandInteractionEvent);
-                })
+                // errors are handled per event; letting one escape would end the subscription for every slash command
+                .flatMap(event -> Mono.defer(() -> getRegisteredCommandAction(event).orElseThrow().execute(event))
+                        .onErrorResume(throwable -> replyWithError(event, throwable)))
                 .subscribe();
 
         client.getRestClient().getApplicationService().getGlobalApplicationCommands(applicationId.asLong())
@@ -268,6 +267,16 @@ public class BobJr {
                     logger.info(String.format("Got application command from global reg: %s", applicationCommandData.name()));
                     return Mono.empty();
                 }).subscribe();
+    }
+
+    private static Mono<Void> replyWithError(final ApplicationCommandInteractionEvent event, final Throwable throwable) {
+        logger.error("Error handling application command '{}'", event.getCommandName(), throwable);
+        return Mono.defer(() -> event.reply("Something went wrong running that command.").withEphemeral(true).then())
+                .onErrorResume(replyError -> {
+                    // expected if the command had already replied before failing
+                    logger.warn("Could not send error reply for '{}': {}", event.getCommandName(), replyError.getMessage());
+                    return Mono.empty();
+                });
     }
 
     private static BasicCommands setupBasicCommands(ServerResources serverResources, final CommandStore commandStore) {
