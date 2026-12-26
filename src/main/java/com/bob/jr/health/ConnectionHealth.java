@@ -7,28 +7,28 @@ import java.util.function.LongSupplier;
 /**
  * Healthy while the Discord connection is up. Discord drops connections routinely and they come back within seconds,
  * so a disconnect only counts once it has lasted a while.
+ * <p>
+ * Only learns about the connection when asked, so ask regularly rather than relying on probes to do it.
  */
 public class ConnectionHealth implements BooleanSupplier {
 
     private final BooleanSupplier connected;
     private final long graceNanos;
     private final LongSupplier nanoClock;
-    private long disconnectedSince;
-    private boolean wasConnected = true;
+    private long lastConnected;
 
     public ConnectionHealth(final BooleanSupplier connected, final Duration grace, final LongSupplier nanoClock) {
         this.connected = connected;
         this.graceNanos = grace.toNanos();
         this.nanoClock = nanoClock;
+        this.lastConnected = nanoClock.getAsLong();
     }
 
     @Override
     public synchronized boolean getAsBoolean() {
-        final boolean isConnected = connected.getAsBoolean();
-        if (wasConnected && !isConnected) {
-            disconnectedSince = nanoClock.getAsLong();
+        if (connected.getAsBoolean()) {
+            lastConnected = nanoClock.getAsLong();
         }
-        wasConnected = isConnected;
-        return isConnected || nanoClock.getAsLong() - disconnectedSince < graceNanos;
+        return nanoClock.getAsLong() - lastConnected < graceNanos;
     }
 }

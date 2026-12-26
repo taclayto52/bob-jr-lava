@@ -47,7 +47,9 @@ public class HealthCheckTest {
 
         assertTrue(health.getAsBoolean());
         connected.set(false);
+        seconds.set(59);
         assertTrue(health.getAsBoolean());
+        // counted from when it was last connected, not from the first check that failed
         seconds.set(61);
         assertFalse(health.getAsBoolean());
 

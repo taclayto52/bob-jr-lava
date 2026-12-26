@@ -2,6 +2,7 @@ package com.bob.jr.utils;
 
 import com.bob.jr.Announcement;
 import com.bob.jr.GuildPlayer;
+import com.bob.jr.PlaybackFailure;
 import com.bob.jr.TextToSpeech.TextToSpeech;
 import com.bob.jr.TrackScheduler;
 import com.sedmelluq.discord.lavaplayer.player.AudioLoadResultHandler;
@@ -19,6 +20,7 @@ import discord4j.core.spec.AudioChannelJoinSpec;
 import discord4j.voice.VoiceConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -36,6 +38,8 @@ public class ServerResources {
 
     private static final Logger logger = LoggerFactory.getLogger(ServerResources.class);
     private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(20);
+    private static final Duration REJOIN_DELAY = Duration.ofSeconds(1);
+    private static final Duration PLAYBACK_START_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 
     private final GatewayDiscordClient gatewayClient;
@@ -90,7 +94,8 @@ public class ServerResources {
     public Mono<Void> joinMemberChannel(final Member member) {
         return member.getVoiceState()
                 .flatMap(VoiceState::getChannel)
-                .cast(VoiceChannel.class)
+                // stage channels need the bot to be invited to speak
+                .ofType(VoiceChannel.class)
                 .switchIfEmpty(Mono.error(() -> new UserFacingException("Join a voice channel first, then try again.")))
                 .flatMap(this::joinVoiceChannel)
                 .then();
@@ -104,6 +109,12 @@ public class ServerResources {
         // asking to join the current channel again waits for a state change that may never come
         return voiceChannel.getVoiceConnection()
                 .switchIfEmpty(Mono.defer(() -> voiceChannel.join(joinSpec)))
+                .filterWhen(VoiceConnection::isConnected)
+                // just after being kicked, joining can return the old connection while it's being removed
+                .switchIfEmpty(Mono.delay(REJOIN_DELAY)
+                        .flatMap(ignored -> voiceChannel.join(joinSpec))
+                        .filterWhen(VoiceConnection::isConnected))
+                .switchIfEmpty(Mono.error(() -> new UserFacingException("Couldn't connect to the voice channel.")))
                 .timeout(JOIN_TIMEOUT)
                 .onErrorMap(TimeoutException.class, timeout -> new UserFacingException("Couldn't connect to the voice channel.", timeout));
     }
@@ -116,14 +127,32 @@ public class ServerResources {
     public Mono<String> playMusic(final Snowflake guildId, final String location) {
         final var scheduler = scheduler(guildId);
         return load(guildId, location)
-                .map(item -> {
+                .flatMap(item -> {
+                    final var failure = new PlaybackFailure();
+                    final AudioTrack track;
                     if (item instanceof AudioPlaylist playlist) {
-                        return scheduler.play(playlist).getInfo().title;
+                        track = scheduler.play(playlist, failure);
+                    } else {
+                        track = (AudioTrack) item;
+                        scheduler.play(track, failure);
                     }
-                    final var track = (AudioTrack) item;
-                    scheduler.play(track);
-                    return track.getInfo().title;
+                    return confirmPlaying(track, failure);
                 });
+    }
+
+    /**
+     * Some tracks load but then can't be played, so give them a moment to fail before reporting success.
+     */
+    private static Mono<String> confirmPlaying(final AudioTrack track, final PlaybackFailure failure) {
+        final var title = track.getInfo().title;
+        final Mono<String> failed = failure.asMono()
+                .flatMap(reason -> Mono.error(new UserFacingException(String.format("Couldn't play %s: %s", title, reason.getMessage()), reason)));
+        final Mono<String> started = Flux.interval(Duration.ofMillis(100))
+                .filter(tick -> track.getPosition() > 0)
+                .next()
+                .thenReturn(title);
+        // it may be waiting behind an announcement, so running out of time isn't a failure
+        return Mono.firstWithSignal(failed, started, Mono.delay(PLAYBACK_START_TIMEOUT).thenReturn(title));
     }
 
     /**
@@ -180,8 +209,9 @@ public class ServerResources {
                             sink.error(new UserFacingException("Couldn't load that: " + exception.getMessage(), exception));
                         }
                     });
+                    // don't interrupt: the loader thread goes straight on to the next request
                     if (loading != null) {
-                        sink.onCancel(() -> loading.cancel(true));
+                        sink.onCancel(() -> loading.cancel(false));
                     }
                 })
                 .timeout(LOAD_TIMEOUT)

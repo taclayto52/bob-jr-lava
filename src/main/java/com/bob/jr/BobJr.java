@@ -48,6 +48,7 @@ public class BobJr {
     private static final Duration DISCONNECT_GRACE = Duration.ofMinutes(2);
     // long enough that music survives being paused by a long announcement
     private static final Duration UNHEARD_TRACK_TIMEOUT = Duration.ofMinutes(10);
+    private final ConnectionHealth health = new ConnectionHealth(this::isConnected, DISCONNECT_GRACE, System::nanoTime);
     // set once logged in
     private volatile GatewayDiscordClient client;
 
@@ -101,7 +102,7 @@ public class BobJr {
         registerDiscordClientMemberListener(client, channelWatcher);
 
         // add heartbeats
-        HeartBeats heartBeats = new HeartBeats();
+        HeartBeats heartBeats = new HeartBeats(health);
         heartBeats.startAsync().awaitRunning();
     }
 
@@ -157,7 +158,7 @@ public class BobJr {
         logger.info("client logging in...");
         final GatewayDiscordClient client = DiscordClientBuilder.create(tokenProvided)
                 // replies can include track titles, which anyone can write
-                .setDefaultAllowedMentions(AllowedMentions.suppressEveryone())
+                .setDefaultAllowedMentions(AllowedMentions.suppressAll())
                 .build()
                 .gateway()
                 .login()
@@ -168,7 +169,6 @@ public class BobJr {
 
     private void setupHealthChecks() {
         try {
-            final var health = new ConnectionHealth(this::isConnected, DISCONNECT_GRACE, System::nanoTime);
             final var thread = new Thread(new HealthCheck(HEALTH_CHECK_PORT, health), "health-check");
             thread.setDaemon(true);
             thread.start();
@@ -179,7 +179,10 @@ public class BobJr {
 
     private boolean isConnected() {
         return client != null && client.getGatewayClientGroup().find(0)
-                .map(gateway -> gateway.isConnected().blockOptional(Duration.ofSeconds(1)).orElse(false))
+                .map(gateway -> gateway.isConnected()
+                        .timeout(Duration.ofSeconds(1))
+                        .onErrorReturn(false)
+                        .blockOptional().orElse(false))
                 .orElse(false);
     }
 

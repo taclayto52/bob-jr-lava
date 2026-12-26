@@ -63,7 +63,8 @@ public class TtsCommandTest {
 
     @Test
     public void joinsThenSynthesizesThenPlays() throws IOException {
-        doReturn(Mono.just(mock(VoiceConnection.class))).when(voiceChannel).join(any(AudioChannelJoinSpec.class));
+        final var connection = connection(true);
+        doReturn(Mono.just(connection)).when(voiceChannel).join(any(AudioChannelJoinSpec.class));
 
         voiceCommands.ttsFunction(member, "hello", true).block(TIMEOUT);
 
@@ -73,9 +74,27 @@ public class TtsCommandTest {
         order.verify(playerManager).loadItemOrdered(any(), eq("hello.opus"), any());
     }
 
+    private static VoiceConnection connection(final boolean connected) {
+        final var connection = mock(VoiceConnection.class);
+        when(connection.isConnected()).thenReturn(Mono.just(connected));
+        return connection;
+    }
+
+    @Test
+    public void joinsAgainIfTheConnectionWasOnItsWayOut() {
+        final var dead = connection(false);
+        final var live = connection(true);
+        doReturn(Mono.just(dead), Mono.just(live)).when(voiceChannel).join(any(AudioChannelJoinSpec.class));
+
+        voiceCommands.ttsFunction(member, "hello", true).block(TIMEOUT);
+
+        verify(voiceChannel, times(2)).join(any(AudioChannelJoinSpec.class));
+    }
+
     @Test
     public void doesNotRejoinTheCurrentChannel() {
-        doReturn(Mono.just(mock(VoiceConnection.class))).when(voiceChannel).getVoiceConnection();
+        final var connection = connection(true);
+        doReturn(Mono.just(connection)).when(voiceChannel).getVoiceConnection();
 
         voiceCommands.ttsFunction(member, "hello", true).block(TIMEOUT);
 

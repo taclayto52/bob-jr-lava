@@ -1,7 +1,12 @@
 import com.bob.jr.TextToSpeech.TextToSpeech;
 import com.bob.jr.utils.ServerResources;
 import com.bob.jr.utils.UserFacingException;
+import com.sedmelluq.discord.lavaplayer.player.AudioLoadResultHandler;
+import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
+import com.sedmelluq.discord.lavaplayer.player.event.AudioEventAdapter;
+import com.sedmelluq.discord.lavaplayer.player.event.AudioEventListener;
+import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
 import discord4j.common.util.Snowflake;
 import discord4j.core.object.entity.Member;
 import org.junit.jupiter.api.AfterEach;
@@ -13,8 +18,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 public class ServerResourcesTest {
@@ -52,6 +59,29 @@ public class ServerResourcesTest {
         assertTrue(resources.scheduler(SERVER).getPlayingTrack().isPresent());
         assertTrue(resources.scheduler(OTHER_SERVER).getPlayingTrack().isEmpty());
         assertEquals(50, resources.scheduler(OTHER_SERVER).getVolume());
+    }
+
+    @Test
+    public void trackThatLoadsButCannotPlayIsReported() throws IOException {
+        final var track = Tracks.load(manager, Tracks.writeFile(directory, "blocked", 1000));
+        final var player = mock(AudioPlayer.class);
+        final var blockedManager = mock(AudioPlayerManager.class);
+        final var listeners = new ArrayList<AudioEventListener>();
+        doAnswer(call -> listeners.add(call.getArgument(0))).when(player).addListener(any());
+        doAnswer(call -> {
+            ((AudioEventAdapter) listeners.get(0)).onTrackException(player, track,
+                    new FriendlyException("This video requires login.", FriendlyException.Severity.COMMON, null));
+            return null;
+        }).when(player).playTrack(track);
+        when(blockedManager.createPlayer()).thenReturn(player);
+        when(blockedManager.loadItemOrdered(any(), eq("blocked"), any())).thenAnswer(call -> {
+            call.getArgument(2, AudioLoadResultHandler.class).trackLoaded(track);
+            return null;
+        });
+
+        final var error = assertThrows(UserFacingException.class,
+                () -> new ServerResources(null, blockedManager, null).playMusic(SERVER, "blocked").block(TIMEOUT));
+        assertTrue(error.getMessage().endsWith("This video requires login."), error.getMessage());
     }
 
     @Test

@@ -1,5 +1,6 @@
 import com.bob.jr.Announcement;
 import com.bob.jr.LavaPlayerAudioProvider;
+import com.bob.jr.PlaybackFailure;
 import com.bob.jr.TrackScheduler;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
@@ -42,7 +43,8 @@ public class TrackSchedulerTest {
         for (final String name : names) {
             tracks.add(track(name, 100));
         }
-        return tracks;
+        // unlike ArrayList, this rejects looking up a missing selected track
+        return List.copyOf(tracks);
     }
 
     private String playing() {
@@ -68,7 +70,7 @@ public class TrackSchedulerTest {
 
     @Test
     public void playlistPlaysThroughInOrder() throws Exception {
-        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b", "c"), null, false));
+        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b", "c"), null, false), new PlaybackFailure());
 
         assertEquals("a", playing());
         assertEquals(List.of("b", "c"), queued());
@@ -81,7 +83,7 @@ public class TrackSchedulerTest {
     @Test
     public void playlistStartsAtTheLinkedTrack() throws Exception {
         final var tracks = tracks("a", "b", "c");
-        scheduler.play(new BasicAudioPlaylist("list", tracks, tracks.get(1), false));
+        scheduler.play(new BasicAudioPlaylist("list", tracks, tracks.get(1), false), new PlaybackFailure());
 
         assertEquals("b", playing());
         assertEquals(List.of("c"), queued());
@@ -89,7 +91,7 @@ public class TrackSchedulerTest {
 
     @Test
     public void searchPlaysOnlyTheFirstResult() throws Exception {
-        scheduler.play(new BasicAudioPlaylist("search", tracks("a", "b"), null, true));
+        scheduler.play(new BasicAudioPlaylist("search", tracks("a", "b"), null, true), new PlaybackFailure());
 
         assertEquals("a", playing());
         assertEquals(List.of(), queued());
@@ -97,8 +99,8 @@ public class TrackSchedulerTest {
 
     @Test
     public void playingATrackReplacesTheQueue() throws Exception {
-        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b"), null, false));
-        scheduler.play(track("c", 100));
+        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b"), null, false), new PlaybackFailure());
+        scheduler.play(track("c", 100), new PlaybackFailure());
 
         assertEquals("c", playing());
         assertEquals(List.of(), queued());
@@ -108,7 +110,7 @@ public class TrackSchedulerTest {
     public void announcementsPauseMusicAndPlayInTurn() throws Exception {
         final var song = track("song", 60_000);
         final var finished = new ArrayList<String>();
-        scheduler.play(song);
+        scheduler.play(song, new PlaybackFailure());
         listenUntil(() -> song.getPosition() > 0);
         final long positionBefore = song.getPosition();
 
@@ -137,7 +139,7 @@ public class TrackSchedulerTest {
     @Test
     public void clearStopsEverythingAndFinishesEachAnnouncementOnce() throws Exception {
         final var finished = new AtomicInteger();
-        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b"), null, false));
+        scheduler.play(new BasicAudioPlaylist("list", tracks("a", "b"), null, false), new PlaybackFailure());
         scheduler.announce(track("one", 1000), new Announcement("one", 0, 0, finished::incrementAndGet));
         scheduler.announce(track("two", 1000), new Announcement("two", 0, 0, finished::incrementAndGet));
 
@@ -147,5 +149,16 @@ public class TrackSchedulerTest {
         assertEquals(List.of(), queued());
         assertNull(announcements.getPlayingTrack());
         assertEquals(2, finished.get());
+    }
+
+    @Test
+    public void stalledTrackIsOnlySkippedForAnother() throws Exception {
+        final var tracks = tracks("a", "b");
+        scheduler.play(new BasicAudioPlaylist("list", tracks, null, false), new PlaybackFailure());
+
+        scheduler.onTrackStuck(music, tracks.get(0), 10_000);
+        assertEquals("b", playing());
+        scheduler.onTrackStuck(music, tracks.get(1), 10_000);
+        assertEquals("b", playing());
     }
 }
