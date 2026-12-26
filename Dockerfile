@@ -5,6 +5,12 @@ COPY build/libs/bob-jr-lava-${PROJECT_VERSION}-all.jar /opt/bob-jr/bob-jr-lava-a
 # change this pattern to instead target a file guranteed to exist and then additional targets using *
 COPY build/resources/main/soundFiles/readme.txt build/resources/main/soundFiles/*.webm build/resources/main/soundFiles/*.opus /opt/bob-jr/soundFiles/
 COPY build/resources/main/soundFiles/percussion/readme.txt build/resources/main/soundFiles/percussion/*.mp3
+# copying logging to override default GCloud logging settings
+COPY logging.properties /app/logging.properties
+ENV GRPC_XDS_BOOTSTRAP=""
+
+# Google credentials are never baked in: on GCE the VM's service account is used automatically.
+# Elsewhere, mount a key file and set GOOGLE_APPLICATION_CREDENTIALS at runtime.
 
 # install openJDK 14
 RUN apt-get update
@@ -20,4 +26,6 @@ RUN apt-get install -y wget apt-transport-https gnupg curl
 
 EXPOSE 8080/tcp
 
-CMD ["java", "-jar", "/opt/bob-jr/bob-jr-lava-all.jar"]
+CMD ["java", \
+    "-Djava.util.logging.config.file=/app/logging.properties", \
+    "-Dio.grpc.internal.DISABLE_XDS=true", "-jar", "/opt/bob-jr/bob-jr-lava-all.jar"]

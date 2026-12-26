@@ -10,3 +10,17 @@ src/main/resources/**
 
 # Avoid ignoring Gradle wrapper jar file (.jar files are usually ignored)
 !gradle-wrapper.jar
+
+# Credentials - never commit these
+google-auth.json
+vocal-pathway-*.json
+*service-account*.json
+*_bkup.json
+.env
+.env.*
+*.pem
+*.p12
+
+# Generated at runtime
+error.log
+output.opus

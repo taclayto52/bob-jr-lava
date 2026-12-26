@@ -1,0 +1,13 @@
+.git
+.gradle
+.idea
+
+# Credentials - never send these to the Docker build
+google-auth.json
+vocal-pathway-*.json
+*service-account*.json
+*_bkup.json
+.env
+.env.*
+*.pem
+*.p12
