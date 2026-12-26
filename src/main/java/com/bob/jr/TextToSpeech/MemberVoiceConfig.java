@@ -7,8 +7,12 @@ import com.google.cloud.texttospeech.v1.VoiceSelectionParams;
 
 import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MemberVoiceConfig {
+
+    private static final Pattern LANGUAGE_CODE = Pattern.compile("^([A-Za-z]{2,3}-[A-Za-z0-9]{2,4})-");
 
     private VoiceSelectionParams voiceSelectionParams;
     private AudioConfig audioConfig;
@@ -18,9 +22,8 @@ public class MemberVoiceConfig {
 //    private static final String defaultVoiceString = "cmn-CN-Chirp3-HD-Achernar";
     private static final String defaultVoiceString = "pl-PL-Chirp3-HD-Fenrir";
     private static final VoiceSelectionParams.Builder defaultVoiceSelectionParamsBuilder = VoiceSelectionParams.newBuilder()
-            .setLanguageCode("pl-pl")
-            .setName(defaultVoiceString)
-            .setSsmlGender(SsmlVoiceGender.FEMALE);
+            .setLanguageCode("pl-PL")
+            .setName(defaultVoiceString);
     private static final VoiceSelectionParams defaultVoiceSelectionParams = defaultVoiceSelectionParamsBuilder.build();
     private static final AudioConfig.Builder defaultAudioConfigBuilder = AudioConfig.newBuilder().setAudioEncoding(AudioEncoding.OGG_OPUS);
     private static final AudioConfig defaultAudioConfig = defaultAudioConfigBuilder
@@ -57,7 +60,14 @@ public class MemberVoiceConfig {
 
     public void setVoiceNameInVoiceSelectionParams(String voiceName) {
         Optional<String> voiceNameOptional = Optional.ofNullable(voiceName);
-        voiceNameOptional.ifPresent(voiceSelectionParamsBuilder::setName);
+        voiceNameOptional.ifPresent(name -> {
+            voiceSelectionParamsBuilder.setName(name);
+            // Google wants the language to match the voice, and voice names start with it: en-US-Standard-A
+            final Matcher languageCode = LANGUAGE_CODE.matcher(name);
+            if (languageCode.find()) {
+                voiceSelectionParamsBuilder.setLanguageCode(languageCode.group(1));
+            }
+        });
     }
 
     public void setPitchInAudioConfigBuilder(Double pitch) {

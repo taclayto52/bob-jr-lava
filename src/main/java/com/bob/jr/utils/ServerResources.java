@@ -1,23 +1,75 @@
 package com.bob.jr.utils;
 
+import com.bob.jr.Announcement;
+import com.bob.jr.GuildPlayer;
 import com.bob.jr.TextToSpeech.TextToSpeech;
 import com.bob.jr.TrackScheduler;
-import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
+import com.sedmelluq.discord.lavaplayer.player.AudioLoadResultHandler;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
+import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
+import com.sedmelluq.discord.lavaplayer.track.AudioItem;
+import com.sedmelluq.discord.lavaplayer.track.AudioPlaylist;
+import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
+import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
+import discord4j.core.object.VoiceState;
+import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.core.spec.AudioChannelJoinSpec;
-import discord4j.voice.AudioProvider;
 import discord4j.voice.VoiceConnection;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
-public record ServerResources(AudioProvider serverAudioProvider,
-                              TrackScheduler trackScheduler,
-                              GatewayDiscordClient gatewayClient,
-                              AudioPlayer audioPlayer,
-                              AudioPlayerManager audioPlayerManager,
-                              TextToSpeech textToSpeech,
-                              AudioTrackCache audioTrackCache) {
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * What commands and event handlers need to join channels and play audio in any server.
+ */
+public class ServerResources {
+
+    private static final Logger logger = LoggerFactory.getLogger(ServerResources.class);
+    private static final Duration JOIN_TIMEOUT = Duration.ofSeconds(20);
+    private static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
+
+    private final GatewayDiscordClient gatewayClient;
+    private final AudioPlayerManager audioPlayerManager;
+    private final TextToSpeech textToSpeech;
+    private final ConcurrentHashMap<Snowflake, GuildPlayer> guildPlayers = new ConcurrentHashMap<>();
+
+    /**
+     * @param textToSpeech null if it couldn't be set up; the bot still plays music without it
+     */
+    public ServerResources(final GatewayDiscordClient gatewayClient, final AudioPlayerManager audioPlayerManager, final TextToSpeech textToSpeech) {
+        this.gatewayClient = gatewayClient;
+        this.audioPlayerManager = audioPlayerManager;
+        this.textToSpeech = textToSpeech;
+    }
+
+    public GatewayDiscordClient gatewayClient() {
+        return gatewayClient;
+    }
+
+    public TextToSpeech textToSpeech() {
+        if (textToSpeech == null) {
+            throw new UserFacingException("Text to speech isn't available right now.");
+        }
+        return textToSpeech;
+    }
+
+    public TrackScheduler scheduler(final Snowflake guildId) {
+        return guildPlayer(guildId).scheduler();
+    }
+
+    private GuildPlayer guildPlayer(final Snowflake guildId) {
+        return guildPlayers.computeIfAbsent(guildId, id -> new GuildPlayer(audioPlayerManager));
+    }
 
     public String handleFile(final String fileName) {
         final var resource = getClass().getClassLoader().getResource("soundFiles/" + fileName);
@@ -26,14 +78,121 @@ public record ServerResources(AudioProvider serverAudioProvider,
                 : "/opt/bob-jr/soundFiles/" + fileName;
     }
 
-    public Mono<VoiceConnection> joinVoiceChannel(final VoiceChannel voiceChannel) {
-        return voiceChannel.join(createVoiceChannelJoinSpec());
+    /**
+     * The voice channel the bot is connected to in a server, or empty if it isn't in one.
+     */
+    public Mono<Snowflake> connectedChannelId(final Snowflake guildId) {
+        return gatewayClient.getVoiceConnectionRegistry().getVoiceConnection(guildId)
+                .flatMap(VoiceConnection::getChannelId)
+                .timeout(JOIN_TIMEOUT);
     }
 
-    public AudioChannelJoinSpec createVoiceChannelJoinSpec() {
-        return AudioChannelJoinSpec.builder()
-                .provider(serverAudioProvider())
+    public Mono<Void> joinMemberChannel(final Member member) {
+        return member.getVoiceState()
+                .flatMap(VoiceState::getChannel)
+                .cast(VoiceChannel.class)
+                .switchIfEmpty(Mono.error(() -> new UserFacingException("Join a voice channel first, then try again.")))
+                .flatMap(this::joinVoiceChannel)
+                .then();
+    }
+
+    private Mono<VoiceConnection> joinVoiceChannel(final VoiceChannel voiceChannel) {
+        final var joinSpec = AudioChannelJoinSpec.builder()
+                .provider(guildPlayer(voiceChannel.getGuildId()).audioProvider())
                 .selfDeaf(true)
                 .build();
+        // asking to join the current channel again waits for a state change that may never come
+        return voiceChannel.getVoiceConnection()
+                .switchIfEmpty(Mono.defer(() -> voiceChannel.join(joinSpec)))
+                .timeout(JOIN_TIMEOUT)
+                .onErrorMap(TimeoutException.class, timeout -> new UserFacingException("Couldn't connect to the voice channel.", timeout));
+    }
+
+    /**
+     * Loads music and plays it in place of any current music.
+     *
+     * @return the title of the track that started
+     */
+    public Mono<String> playMusic(final Snowflake guildId, final String location) {
+        final var scheduler = scheduler(guildId);
+        return load(guildId, location)
+                .map(item -> {
+                    if (item instanceof AudioPlaylist playlist) {
+                        return scheduler.play(playlist).getInfo().title;
+                    }
+                    final var track = (AudioTrack) item;
+                    scheduler.play(track);
+                    return track.getInfo().title;
+                });
+    }
+
+    /**
+     * Speaks text in a member's voice, pausing any music.
+     */
+    public Mono<Void> speak(final Member member, final String text) {
+        return Mono.fromCallable(() -> textToSpeech().synthesizeText(member, text))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(file -> playAnnouncement(member.getGuildId(),
+                        new Announcement(file.toString(), 0, 0, () -> deleteFile(file))));
+    }
+
+    /**
+     * Plays a clip, pausing any music. Completes when the clip has been queued.
+     */
+    public Mono<Void> playAnnouncement(final Snowflake guildId, final Announcement announcement) {
+        final var scheduler = scheduler(guildId);
+        return load(scheduler, announcement.location())
+                .cast(AudioTrack.class)
+                // until the scheduler has it, cleaning up is up to us
+                .doOnError(error -> announcement.onFinished().run())
+                .doOnCancel(announcement.onFinished())
+                .doOnNext(track -> scheduler.announce(track, announcement))
+                .then();
+    }
+
+    /**
+     * @param orderingKey items with the same key are loaded one at a time, in the order they were requested
+     */
+    private Mono<AudioItem> load(final Object orderingKey, final String location) {
+        return Mono.<AudioItem>create(sink -> {
+                    final var loading = audioPlayerManager.loadItemOrdered(orderingKey, location, new AudioLoadResultHandler() {
+                        @Override
+                        public void trackLoaded(final AudioTrack track) {
+                            sink.success(track);
+                        }
+
+                        @Override
+                        public void playlistLoaded(final AudioPlaylist playlist) {
+                            if (playlist.getTracks().isEmpty()) {
+                                noMatches();
+                            } else {
+                                sink.success(playlist);
+                            }
+                        }
+
+                        @Override
+                        public void noMatches() {
+                            sink.error(new UserFacingException("Couldn't find anything to play for that."));
+                        }
+
+                        @Override
+                        public void loadFailed(final FriendlyException exception) {
+                            sink.error(new UserFacingException("Couldn't load that: " + exception.getMessage(), exception));
+                        }
+                    });
+                    if (loading != null) {
+                        sink.onCancel(() -> loading.cancel(true));
+                    }
+                })
+                .timeout(LOAD_TIMEOUT)
+                .onErrorMap(TimeoutException.class, timeout -> new UserFacingException("Loading that took too long.", timeout));
+    }
+
+    private static void deleteFile(final Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (final IOException e) {
+            logger.warn("Couldn't delete {}: {}", file, e.getMessage());
+        }
     }
 }

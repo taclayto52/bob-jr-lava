@@ -1,9 +1,11 @@
 package com.bob.jr.utils;
 
+import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEvent;
 
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
+import discord4j.core.object.entity.Member;
 import reactor.core.publisher.Mono;
 
 import java.util.NoSuchElementException;
@@ -47,6 +49,18 @@ public interface ApplicationCommandUtil {
                 .getInteraction().getCommandInteraction()
                 .flatMap(commandInteraction -> commandInteraction.getOption(optionName))
                 .flatMap(ApplicationCommandInteractionOption::getValue);
+    }
+
+    static Snowflake getGuildId(final ApplicationCommandInteractionEvent event) {
+        return event.getInteraction().getGuildId().orElseThrow(ApplicationCommandUtil::notInServer);
+    }
+
+    static Member getMember(final ApplicationCommandInteractionEvent event) {
+        return event.getInteraction().getMember().orElseThrow(ApplicationCommandUtil::notInServer);
+    }
+
+    private static UserFacingException notInServer() {
+        return new UserFacingException("That only works in a server.");
     }
 
     /**
