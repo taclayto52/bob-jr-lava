@@ -19,6 +19,8 @@ import reactor.core.publisher.Mono;
 
 import java.util.*;
 
+import static com.bob.jr.utils.ApplicationCommandUtil.deferThenReply;
+
 public class BasicCommands implements CommandRegistrar {
     private static Logger logger = LoggerFactory.getLogger(BasicCommands.class);
     private final ServerResources serverResources;
@@ -88,10 +90,9 @@ public class BasicCommands implements CommandRegistrar {
     // since the operations are functionally the same after we get the member, we should generalize that
     public Mono<Void> joinCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
         logger.info("received join command");
-        return Mono.justOrEmpty(applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow())
-                .flatMap(this::joinCommandFunction)
-                .then(applicationCommandInteractionEvent.reply("joining the channel!"))
-                .then();
+        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        return deferThenReply(applicationCommandInteractionEvent,
+                joinCommandFunction(member).thenReturn("joining the channel!"));
     }
 
     public Mono<Void> joinCommand(Intent intent) {

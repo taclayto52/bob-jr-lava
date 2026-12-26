@@ -158,8 +158,7 @@ public class PlayerCommands implements CommandRegistrar {
             playCommandSourceUrl = getApplicationOptionString(applicationCommandInteractionEvent, PLAY_COMMAND_SOURCE_OPTION);
         }
         catch (final NoSuchElementException ignored) {
-            applicationCommandInteractionEvent.reply("❌No media link provided ❌");
-            return Mono.empty();
+            return applicationCommandInteractionEvent.reply("❌No media link provided ❌").then();
         }
         final AtomicBoolean joinChannel = new AtomicBoolean();
         try {
@@ -168,11 +167,9 @@ public class PlayerCommands implements CommandRegistrar {
             joinChannel.set(true);
         }
 
-        return Mono.justOrEmpty(applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow())
-                .flatMap(member -> playCommandFunction(member, playCommandSourceUrl, joinChannel.get()))
-                .then(applicationCommandInteractionEvent.reply("\uD83C\uDFB5\uD83C\uDFB5"))
-                .doOnError(throwable -> applicationCommandInteractionEvent.reply(String.format("Error: %s", throwable.getMessage())))
-                .then();
+        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        return deferThenReply(applicationCommandInteractionEvent,
+                playCommandFunction(member, playCommandSourceUrl, joinChannel.get()).thenReturn("\uD83C\uDFB5\uD83C\uDFB5"));
     }
 
     public Mono<Void> playCommandFunction(final Member member, final Intent intent, final boolean joinChannel) {
@@ -204,16 +201,12 @@ public class PlayerCommands implements CommandRegistrar {
         try {
             searchCommandTerm = getApplicationOptionString(applicationCommandInteractionEvent, SEARCH_COMMAND_TERM_OPTION);
         } catch (NoSuchElementException noSuchElementException) {
-            applicationCommandInteractionEvent.reply("❌No search term provided ❌");
-            return Mono.empty();
+            return applicationCommandInteractionEvent.reply("❌No search term provided ❌").then();
         }
 
-
-        return Mono.justOrEmpty(applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow())
-                .flatMap(member -> searchCommandFunction(member, searchCommandTerm, true))
-                .then(applicationCommandInteractionEvent.reply("\uD83C\uDFB5\uD83C\uDFB5"))
-                .doOnError(throwable -> applicationCommandInteractionEvent.reply(String.format("Error: {}", throwable.getMessage())))
-                .then();
+        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        return deferThenReply(applicationCommandInteractionEvent,
+                searchCommandFunction(member, searchCommandTerm, true).thenReturn("\uD83C\uDFB5\uD83C\uDFB5"));
     }
 
     public Mono<Void> searchCommandFunction(final Member member, final String searchTerm, final boolean joinChannel) {

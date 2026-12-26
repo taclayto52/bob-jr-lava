@@ -272,8 +272,9 @@ public class BobJr {
     private static Mono<Void> replyWithError(final ApplicationCommandInteractionEvent event, final Throwable throwable) {
         logger.error("Error handling application command '{}'", event.getCommandName(), throwable);
         return Mono.defer(() -> event.reply("Something went wrong running that command.").withEphemeral(true).then())
+                // a deferred command is already acknowledged, so its pending reply has to be edited instead
+                .onErrorResume(alreadyAcknowledged -> event.editReply("Something went wrong running that command.").then())
                 .onErrorResume(replyError -> {
-                    // expected if the command had already replied before failing
                     logger.warn("Could not send error reply for '{}': {}", event.getCommandName(), replyError.getMessage());
                     return Mono.empty();
                 });

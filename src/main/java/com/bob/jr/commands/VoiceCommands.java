@@ -21,12 +21,14 @@ import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static com.bob.jr.utils.ApplicationCommandUtil.deferThenReply;
 import static com.bob.jr.utils.ApplicationCommandUtil.findApplicationOption;
 import static com.bob.jr.utils.ApplicationCommandUtil.getApplicationOptionString;
 
@@ -125,13 +127,12 @@ public class VoiceCommands implements CommandRegistrar {
         final var language = findApplicationOption(applicationCommandInteractionEvent, VOICES_COMMAND_LANGUAGE_OPTION)
                 .map(ApplicationCommandInteractionOptionValue::asString)
                 .orElse(null);
-        return voicesFunction(language)
-                .flatMap(voices -> applicationCommandInteractionEvent.reply(voices))
-                .then();
+        return deferThenReply(applicationCommandInteractionEvent, voicesFunction(language));
     }
 
     private Mono<String> voicesFunction(final String language) {
         return Mono.fromCallable(() -> serverResources.textToSpeech().getListOfVoices(language))
+                .subscribeOn(Schedulers.boundedElastic())
                 .map(voices -> voices.isEmpty() ? "No voices found for that language." : LimitsHelper.truncateList(voices, LimitsHelper.MESSAGE_LIMIT));
     }
 
@@ -274,23 +275,23 @@ public class VoiceCommands implements CommandRegistrar {
     public Mono<Void> ttsCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
         final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
 
-        return ttsFunction(member, getApplicationOptionString(applicationCommandInteractionEvent, TTS_COMMAND_TEXT_OPTION), true)
-                .then(applicationCommandInteractionEvent.reply("Playing TTS"));
+        final var text = getApplicationOptionString(applicationCommandInteractionEvent, TTS_COMMAND_TEXT_OPTION);
+        return deferThenReply(applicationCommandInteractionEvent, ttsFunction(member, text, true).thenReturn("Playing TTS"));
     }
 
     public Mono<Void> ttsFunction(Member member, String tts, boolean joinChannel) {
-        if (joinChannel) {
-            member.getVoiceState()
-                    .flatMap(VoiceState::getChannel)
-                    .cast(VoiceChannel.class)
-                    .flatMap(serverResources::joinVoiceChannel)
-                    .block();
-        }
+        final Mono<Void> joinMono = joinChannel ?
+                member.getVoiceState()
+                        .flatMap(VoiceState::getChannel)
+                        .cast(VoiceChannel.class)
+                        .flatMap(serverResources::joinVoiceChannel)
+                        .then() :
+                Mono.empty();
 
-
-        final var ttsService = serverResources.textToSpeech();
-        return Mono.justOrEmpty(ttsService.synthesizeTextMono(member, tts).block())
-                .doOnSuccess(fileLocation -> serverResources.audioPlayerManager().loadItem(fileLocation, serverResources.trackScheduler()))
+        return joinMono
+                .then(Mono.fromCallable(() -> serverResources.textToSpeech().synthesizeText(member, tts))
+                        .subscribeOn(Schedulers.boundedElastic()))
+                .doOnNext(fileLocation -> serverResources.audioPlayerManager().loadItem(fileLocation, serverResources.trackScheduler()))
                 .then();
     }
 

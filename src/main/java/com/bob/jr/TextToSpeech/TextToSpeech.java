@@ -18,8 +18,15 @@ public class TextToSpeech {
     private final TextToSpeechClient textToSpeechClient;
     private final Logger logger = LoggerFactory.getLogger(TextToSpeech.class);
 
+    private final File outputFile;
+
     public TextToSpeech() throws IOException {
-        textToSpeechClient = TextToSpeechClient.create();
+        this(TextToSpeechClient.create(), new File("output.opus"));
+    }
+
+    public TextToSpeech(final TextToSpeechClient textToSpeechClient, final File outputFile) {
+        this.textToSpeechClient = textToSpeechClient;
+        this.outputFile = outputFile;
     }
 
     public Mono<String> synthesizeTextMono(final Member member, final String text) {
@@ -45,11 +52,10 @@ public class TextToSpeech {
             return this.getClass().getClassLoader().getResource("/soundFiles/oom.opus").getFile();
         }
 
-        final var file = new File("output.opus");
-        var fileLocation = file.getPath();
-        try (final var out = new FileOutputStream(file)) {
+        var fileLocation = outputFile.getPath();
+        try (final var out = new FileOutputStream(outputFile)) {
             out.write(audioContents.toByteArray());
-            System.out.println("Audio content written to file \"output.opus\"");
+            logger.info("Audio content written to file {}", fileLocation);
         } catch (final IOException e) {
             logger.error("IOError during text synthesis: {}", e.getMessage());
         }
@@ -70,7 +76,7 @@ public class TextToSpeech {
     public String getListOfVoices(final String language) {
         final String finalLanguage = Optional.ofNullable(language).orElse("en-us");
 
-        logger.info(String.format("getting list of voices for language: %s", finalLanguage));
+        logger.info("getting list of voices for language: {}", finalLanguage);
         final ListVoicesResponse listVoicesResponse = textToSpeechClient.listVoices(finalLanguage);
         return listVoicesResponse.getVoicesList()
                 .stream()

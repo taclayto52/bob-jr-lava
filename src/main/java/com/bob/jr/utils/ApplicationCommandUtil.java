@@ -4,6 +4,7 @@ import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEven
 
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
+import reactor.core.publisher.Mono;
 
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -46,6 +47,16 @@ public interface ApplicationCommandUtil {
                 .getInteraction().getCommandInteraction()
                 .flatMap(commandInteraction -> commandInteraction.getOption(optionName))
                 .flatMap(ApplicationCommandInteractionOption::getValue);
+    }
+
+    /**
+     * Acknowledges the command before doing slow work, since Discord drops interactions not answered within 3 seconds.
+     */
+    static Mono<Void> deferThenReply(final ApplicationCommandInteractionEvent event, final Mono<String> work) {
+        return event.deferReply()
+                .then(work)
+                .flatMap(message -> event.editReply(message))
+                .then();
     }
 
 }
