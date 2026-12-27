@@ -4,6 +4,9 @@
     <logger name="discord4j.voice.LocalVoiceReceiveTask" level="OFF"/>
     <logger name="discord4j.voice.PacketTransformer" level="OFF"/>
     <logger name="com.google.cloud.logging" level="WARN" />
+    <!-- LavaPlayer never closes its Ogg track handlers, so every text-to-speech clip would log warnings here.
+         The resources are still freed when they are garbage collected. -->
+    <logger name="com.sedmelluq.lava.common.natives.NativeResourceHolder" level="ERROR"/>
 
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
