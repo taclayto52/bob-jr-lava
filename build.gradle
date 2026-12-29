@@ -26,6 +26,17 @@ repositories {   // repositories for Jar's you access in your code
     maven {
         url 'https://jitpack.io'
     }
+    // the wake phrase library and its models are only published as GitHub release files.
+    // their checksums are in gradle/verification-metadata.xml, which needs updating along with the versions
+    ivy {
+        url 'https://github.com/k2-fsa/sherpa-onnx/releases/download'
+        patternLayout {
+            artifact '[revision]/[module]-[revision].[ext]'
+            artifact '[revision]/[module].[ext]'
+        }
+        metadataSources { artifact() }
+        content { includeGroup 'k2-fsa.sherpa-onnx' }
+    }
 }
 
 application {
@@ -53,7 +64,21 @@ tasks.register('dockerPush', Exec) {
             '--push', '.'
 }
 
+def sherpaVersion = 'v1.12.33'
+def wakeWordModelName = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01'
+
+configurations {
+    wakeWordModel
+}
+
 dependencies {
+    // hears "Hey Bob"
+    implementation "k2-fsa.sherpa-onnx:sherpa-onnx:${sherpaVersion}"
+    ['linux-x64', 'linux-aarch64', 'osx-aarch64'].each {
+        runtimeOnly "k2-fsa.sherpa-onnx:sherpa-onnx-native-lib-${it}:${sherpaVersion}"
+    }
+    wakeWordModel "k2-fsa.sherpa-onnx:${wakeWordModelName}:kws-models@tar.bz2"
+
     implementation platform('com.google.cloud:libraries-bom:20.9.0')
     implementation group: 'com.google.guava', name: 'guava', version: '31.0.1-jre'
     implementation group: 'ch.qos.logback', name: 'logback-classic', version: '1.5.6'
@@ -78,6 +103,15 @@ dependencies {
     testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
     testImplementation 'org.mockito:mockito-core:5.25.0'
+}
+
+processResources {
+    from({ tarTree(resources.bzip2(configurations.wakeWordModel.singleFile)) }) {
+        include '**/*.int8.onnx', '**/tokens.txt'
+        // encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx -> wakeword/encoder.onnx
+        eachFile { path = 'wakeword/' + name.replaceFirst(/-epoch.*/, '.onnx') }
+        includeEmptyDirs = false
+    }
 }
 
 shadowJar {

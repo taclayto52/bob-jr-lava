@@ -39,6 +39,14 @@ public class VoiceCommands implements CommandRegistrar {
     private final String VOICES_COMMAND_HOOK = "voices";
     private final String PITCH_COMMAND_HOOK = "pitch";
 
+    private final String LISTEN_COMMAND_HOOK = "listen";
+    private final String STOP_LISTEN_COMMAND_HOOK = "stop-listen";
+
+    private static final String LISTENING_MESSAGE = """
+            :ear: %s, I'm listening for you to say "Hey Bob", until someone uses `/leave` or you use `/stop-listen`. \
+            I ignore everyone who hasn't asked me to listen, and I don't record anything.""";
+    private static final String STOPPED_LISTENING_MESSAGE = ":see_no_evil: %s, I've stopped listening to you.";
+
     private final String TTS_COMMAND_TEXT_OPTION = "tts_text";
     private final String VOICES_COMMAND_LANGUAGE_OPTION = "voices_language";
     private final String PITCH_COMMAND_SET_OPTION = "pitch_set";
@@ -111,6 +119,57 @@ public class VoiceCommands implements CommandRegistrar {
 
         voiceCommandMap.put(VOICES_COMMAND_HOOK, this::voicesCommand);
         return voicesApplicationCommand;
+    }
+
+    private ApplicationCommandRequest registerListenCommand() {
+        voiceCommandMap.put(LISTEN_COMMAND_HOOK, this::listenCommand);
+        return ApplicationCommandRequest.builder()
+                .name(LISTEN_COMMAND_HOOK)
+                .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
+                .description("Have the bot answer when you say \"Hey Bob\"")
+                .build();
+    }
+
+    private ApplicationCommandRequest registerStopListenCommand() {
+        voiceCommandMap.put(STOP_LISTEN_COMMAND_HOOK, this::stopListenCommand);
+        return ApplicationCommandRequest.builder()
+                .name(STOP_LISTEN_COMMAND_HOOK)
+                .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
+                .description("Have the bot stop listening to you")
+                .build();
+    }
+
+    public Mono<Void> listenCommand(final Intent intent) {
+        return reply(intent, listenFunction(intent.messageCreateEvent().getMember().orElseThrow()));
+    }
+
+    public Mono<Void> listenCommand(final ApplicationCommandInteractionEvent event) {
+        return deferThenReply(event, listenFunction(getMember(event)));
+    }
+
+    public Mono<Void> stopListenCommand(final Intent intent) {
+        return reply(intent, stopListenFunction(intent.messageCreateEvent().getMember().orElseThrow()));
+    }
+
+    public Mono<Void> stopListenCommand(final ApplicationCommandInteractionEvent event) {
+        return deferThenReply(event, stopListenFunction(getMember(event)));
+    }
+
+    private Mono<String> listenFunction(final Member member) {
+        return serverResources.startListening(member)
+                .then(Mono.fromSupplier(() -> String.format(LISTENING_MESSAGE, member.getDisplayName())));
+    }
+
+    private Mono<String> stopListenFunction(final Member member) {
+        return serverResources.stopListening(member)
+                .then(Mono.fromSupplier(() -> String.format(STOPPED_LISTENING_MESSAGE, member.getDisplayName())));
+    }
+
+    private static Mono<Void> reply(final Intent intent, final Mono<String> message) {
+        return message
+                .flatMap(text -> intent.messageCreateEvent().getMessage().getChannel()
+                        .flatMap(channel -> channel.createMessage(text)))
+                .then();
     }
 
     public Mono<Void> voicesCommand(Intent intent) {
@@ -290,6 +349,7 @@ public class VoiceCommands implements CommandRegistrar {
 
     @Override
     public List<ApplicationCommandRequest> getApplicationCommandRequests() {
-        return List.of(registerTtsCommand(), registerVoicesCommand(), registerPitchCommand());
+        return List.of(registerTtsCommand(), registerVoicesCommand(), registerPitchCommand(),
+                registerListenCommand(), registerStopListenCommand());
     }
 }

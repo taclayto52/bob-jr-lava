@@ -1,3 +1,4 @@
+import com.bob.jr.listening.WakePhraseSpotter;
 import io.grpc.LoadBalancerProvider;
 import io.grpc.NameResolverProvider;
 import moe.kyokobot.libdave.NativeDaveFactory;
@@ -41,5 +42,21 @@ public class PackagedJarTest {
     @Test
     public void voiceEncryptionLoadsOnThisMachine() {
         assertDoesNotThrow(NativeDaveFactory::ensureAvailable);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "sherpa-onnx/native/osx-aarch64/libsherpa-onnx-jni.dylib",
+            "sherpa-onnx/native/linux-x64/libsherpa-onnx-jni.so",
+            "sherpa-onnx/native/linux-aarch64/libsherpa-onnx-jni.so"
+    })
+    public void wakePhraseLibraryIsBundledForEveryPlatformWeRunOn(final String library) {
+        assertNotNull(getClass().getClassLoader().getResource(library), "/listen can't work without " + library);
+    }
+
+    @Test
+    public void wakePhraseModelLoadsOnThisMachine() {
+        assertDoesNotThrow(new WakePhraseSpotter(speaker -> {
+        })::start);
     }
 }

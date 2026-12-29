@@ -5,6 +5,9 @@ import com.bob.jr.GuildPlayer;
 import com.bob.jr.PlaybackFailure;
 import com.bob.jr.TextToSpeech.TextToSpeech;
 import com.bob.jr.TrackScheduler;
+import com.bob.jr.listening.Speaker;
+import com.bob.jr.listening.VoiceListener;
+import com.bob.jr.listening.WakePhraseSpotter;
 import com.sedmelluq.discord.lavaplayer.player.AudioLoadResultHandler;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
@@ -15,6 +18,7 @@ import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.VoiceState;
 import discord4j.core.object.entity.Member;
+import discord4j.core.object.entity.channel.AudioChannel;
 import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.core.spec.AudioChannelJoinSpec;
 import discord4j.voice.VoiceConnection;
@@ -46,6 +50,8 @@ public class ServerResources {
     private final AudioPlayerManager audioPlayerManager;
     private final TextToSpeech textToSpeech;
     private final ConcurrentHashMap<Snowflake, GuildPlayer> guildPlayers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Snowflake, VoiceListener> voiceListeners = new ConcurrentHashMap<>();
+    private final WakePhraseSpotter wakePhraseSpotter = new WakePhraseSpotter(this::greet);
 
     /**
      * @param textToSpeech null if it couldn't be set up; the bot still plays music without it
@@ -75,6 +81,10 @@ public class ServerResources {
         return guildPlayers.computeIfAbsent(guildId, id -> new GuildPlayer(audioPlayerManager));
     }
 
+    private VoiceListener voiceListener(final Snowflake guildId) {
+        return voiceListeners.computeIfAbsent(guildId, id -> new VoiceListener(id, wakePhraseSpotter::accept));
+    }
+
     public String handleFile(final String fileName) {
         final var resource = getClass().getClassLoader().getResource("soundFiles/" + fileName);
         return resource != null
@@ -101,10 +111,14 @@ public class ServerResources {
                 .then();
     }
 
+    @SuppressWarnings("deprecation") // see VoiceListener
     private Mono<VoiceConnection> joinVoiceChannel(final VoiceChannel voiceChannel) {
+        final var listener = voiceListener(voiceChannel.getGuildId());
         final var joinSpec = AudioChannelJoinSpec.builder()
                 .provider(guildPlayer(voiceChannel.getGuildId()).audioProvider())
-                .selfDeaf(true)
+                .receiver(listener)
+                // Discord only sends us audio while we aren't deafened
+                .selfDeaf(!listener.isListening())
                 .build();
         // asking to join the current channel again waits for a state change that may never come
         return voiceChannel.getVoiceConnection()
@@ -115,8 +129,82 @@ public class ServerResources {
                         .flatMap(ignored -> voiceChannel.join(joinSpec))
                         .filterWhen(VoiceConnection::isConnected))
                 .switchIfEmpty(Mono.error(() -> new UserFacingException("Couldn't connect to the voice channel.")))
+                .doOnNext(listener::follow)
                 .timeout(JOIN_TIMEOUT)
                 .onErrorMap(TimeoutException.class, timeout -> new UserFacingException("Couldn't connect to the voice channel.", timeout));
+    }
+
+    /**
+     * Joins a member's channel and answers them when they say "Hey Bob", until they ask to stop or the bot is told to leave.
+     */
+    public Mono<Void> startListening(final Member member) {
+        final var listener = voiceListener(member.getGuildId());
+        return Mono.defer(() -> {
+            // opting in first means that asking to stop while this is still joining works
+            final boolean newlyOptedIn = listener.optIn(member.getId());
+            return Mono.fromRunnable(() -> {
+                        textToSpeech(); // there's no point listening if we can't answer
+                        startWakePhraseSpotter();
+                    })
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .then(Mono.defer(() -> joinMemberChannel(member)))
+                    .then(Mono.defer(() -> updateDeafened(member.getGuildId())))
+                    .then(Mono.<Void>defer(() -> listener.isListeningTo(member.getId())
+                            ? Mono.empty()
+                            : Mono.error(new UserFacingException("I was told to stop listening before I'd started."))))
+                    .onErrorResume(error -> {
+                        // if they were already being listened to, that still works
+                        if (newlyOptedIn) {
+                            listener.optOut(member.getId());
+                        }
+                        return Mono.defer(() -> updateDeafened(member.getGuildId()))
+                                .onErrorComplete()
+                                .then(Mono.error(error));
+                    });
+        });
+    }
+
+    public Mono<Void> stopListening(final Member member) {
+        voiceListener(member.getGuildId()).optOut(member.getId());
+        return updateDeafened(member.getGuildId());
+    }
+
+    /**
+     * Forgets everyone who asked to be listened to, so the bot doesn't come back listening.
+     */
+    public void stopListeningToEveryone(final Snowflake guildId) {
+        voiceListener(guildId).optOutEveryone();
+    }
+
+    private void startWakePhraseSpotter() {
+        try {
+            wakePhraseSpotter.start();
+        } catch (final RuntimeException | LinkageError e) {
+            throw new UserFacingException("Listening isn't available right now.", e);
+        }
+    }
+
+    /**
+     * Deafens the bot whenever nobody wants it to listen, so everyone can see whether it is.
+     */
+    private Mono<Void> updateDeafened(final Snowflake guildId) {
+        return connectedChannelId(guildId)
+                .flatMap(gatewayClient::getChannelById)
+                .ofType(AudioChannel.class)
+                .flatMap(channel -> channel.sendConnectVoiceState(false, !voiceListener(guildId).isListening()));
+    }
+
+    private void greet(final Speaker speaker) {
+        // they may have opted out while this was being worked out
+        if (!voiceListener(speaker.guildId()).isListeningTo(speaker.userId())) {
+            return;
+        }
+        logger.info("Heard the wake phrase in server {}", speaker.guildId().asString());
+        // if the bot has left, the answer would be saved up for the next time it joins
+        connectedChannelId(speaker.guildId())
+                .flatMap(channelId -> gatewayClient.getMemberById(speaker.guildId(), speaker.userId()))
+                .flatMap(member -> speak(member, "Hi"))
+                .subscribe(null, error -> logger.error("Couldn't answer the wake phrase", error));
     }
 
     /**

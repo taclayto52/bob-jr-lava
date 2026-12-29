@@ -14,6 +14,16 @@ repositories {   // repositories for Jar's you access in your code
     maven {
         url 'https://jitpack.io'
     }
+    // needed for the main project's wake phrase library
+    ivy {
+        url 'https://github.com/k2-fsa/sherpa-onnx/releases/download'
+        patternLayout {
+            artifact '[revision]/[module]-[revision].[ext]'
+            artifact '[revision]/[module].[ext]'
+        }
+        metadataSources { artifact() }
+        content { includeGroup 'k2-fsa.sherpa-onnx' }
+    }
 }
 
 application {
