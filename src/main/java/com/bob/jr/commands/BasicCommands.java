@@ -9,34 +9,29 @@ import discord4j.core.object.VoiceState;
 import discord4j.core.object.command.ApplicationCommand;
 import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
-import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.discordjson.json.ApplicationCommandRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.*;
 
-import static com.bob.jr.utils.ApplicationCommandUtil.deferThenReply;
+import static com.bob.jr.utils.ApplicationCommandUtil.*;
 
 public class BasicCommands implements CommandRegistrar {
     private static Logger logger = LoggerFactory.getLogger(BasicCommands.class);
     private final ServerResources serverResources;
-    private final CommandStore commandStore;
 
     private final Map<String, ApplicationCommandInterface> basicCommandMap = new HashMap<>();
     private final String JOIN_COMMAND_HOOK = "join";
     private final String LEAVE_COMMAND_HOOK = "leave";
     private final String STOP_COMMAND_HOOK = "stop";
 
-    public BasicCommands(ServerResources serverResources, CommandStore commandStore) {
+    public BasicCommands(ServerResources serverResources) {
         this.serverResources = serverResources;
-        this.commandStore = commandStore;
     }
 
-    public Disposable registerJoinCommand() {
+    private ApplicationCommandRequest registerJoinCommand() {
         final ApplicationCommandRequest joinApplicationCommand = ApplicationCommandRequest.builder()
                 .name("join")
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
@@ -44,7 +39,7 @@ public class BasicCommands implements CommandRegistrar {
                 .build();
 
         basicCommandMap.put(JOIN_COMMAND_HOOK, this::joinCommand);
-        return commandStore.registerCommand(joinApplicationCommand);
+        return joinApplicationCommand;
     }
 
 
@@ -55,19 +50,19 @@ public class BasicCommands implements CommandRegistrar {
                 .then();
     }
 
-    public Disposable registerLeaveCommand() {
+    private ApplicationCommandRequest registerLeaveCommand() {
         final ApplicationCommandRequest leaveApplicationCommand = ApplicationCommandRequest.builder()
                 .name("leave")
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
-                .description("Have the bot join all channels")
+                .description("Have the bot leave its voice channel")
                 .build();
 
 
         basicCommandMap.put(LEAVE_COMMAND_HOOK, this::leaveCommand);
-        return commandStore.registerCommand(leaveApplicationCommand);
+        return leaveApplicationCommand;
     }
 
-    public Disposable registerStopCommand() {
+    private ApplicationCommandRequest registerStopCommand() {
         final ApplicationCommandRequest leaveApplicationCommand = ApplicationCommandRequest.builder()
                 .name("stop")
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
@@ -76,21 +71,17 @@ public class BasicCommands implements CommandRegistrar {
 
 
         basicCommandMap.put(STOP_COMMAND_HOOK, this::stopCommand);
-        return commandStore.registerCommand(leaveApplicationCommand);
+        return leaveApplicationCommand;
     }
 
     public Mono<Void> joinCommandFunction(Member member) {
-        return member.getVoiceState()
-                .flatMap(VoiceState::getChannel)
-                .cast(VoiceChannel.class)
-                .flatMap(serverResources::joinVoiceChannel)
-                .then();
+        return serverResources.joinMemberChannel(member);
     }
 
     // since the operations are functionally the same after we get the member, we should generalize that
     public Mono<Void> joinCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
         logger.info("received join command");
-        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        final var member = getMember(applicationCommandInteractionEvent);
         return deferThenReply(applicationCommandInteractionEvent,
                 joinCommandFunction(member).thenReturn("joining the channel!"));
     }
@@ -102,7 +93,7 @@ public class BasicCommands implements CommandRegistrar {
     }
 
     public Mono<Void> leaveCommandFunction(Snowflake guildSnowflake) {
-        serverResources.trackScheduler().clearCurrentTrackPlaylist();
+        serverResources.scheduler(guildSnowflake).clear();
         // completes without doing anything if the bot isn't in a voice channel
         return serverResources.gatewayClient().getMemberById(guildSnowflake, serverResources.gatewayClient().getSelfId())
                 .flatMap(Member::getVoiceState)
@@ -112,8 +103,7 @@ public class BasicCommands implements CommandRegistrar {
     }
 
     public Mono<Void> leaveCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        return Mono.justOrEmpty(applicationCommandInteractionEvent.getInteraction().getGuildId())
-                .flatMap(this::leaveCommandFunction)
+        return leaveCommandFunction(getGuildId(applicationCommandInteractionEvent))
                 .then(applicationCommandInteractionEvent.reply("Leaving the channel!"))
                 .then();
     }
@@ -124,29 +114,28 @@ public class BasicCommands implements CommandRegistrar {
                 .then();
     }
 
-    public void stopCommandFunction() {
-        serverResources.trackScheduler().clearCurrentTrackPlaylist();
+    public void stopCommandFunction(Snowflake guildSnowflake) {
+        serverResources.scheduler(guildSnowflake).clear();
     }
 
     public Mono<Void> stopCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        stopCommandFunction();
+        stopCommandFunction(getGuildId(applicationCommandInteractionEvent));
         return applicationCommandInteractionEvent.reply("Stopped!").then();
     }
 
     // just stop for god's sake
     public Mono<Void> stopCommand(Intent intent) {
-        stopCommandFunction();
+        stopCommandFunction(intent.messageCreateEvent().getGuildId().orElseThrow());
         return Mono.empty();
     }
 
+    @Override
     public Map<String, ApplicationCommandInterface> getApplicationCommandInterfaces() {
         return basicCommandMap;
     }
 
     @Override
-    public Disposable registerCommands() {
-        return Flux.fromIterable(List.of(registerJoinCommand(), registerLeaveCommand(), registerStopCommand()))
-                .doOnComplete(() -> logger.info("Finished registering {}", BasicCommands.class.getName()))
-                .blockLast();
+    public List<ApplicationCommandRequest> getApplicationCommandRequests() {
+        return List.of(registerJoinCommand(), registerLeaveCommand(), registerStopCommand());
     }
 }

@@ -4,7 +4,7 @@ ARG PROJECT_VERSION
 COPY build/libs/bob-jr-lava-${PROJECT_VERSION}-all.jar /opt/bob-jr/bob-jr-lava-all.jar
 # change this pattern to instead target a file guranteed to exist and then additional targets using *
 COPY build/resources/main/soundFiles/readme.txt build/resources/main/soundFiles/*.webm build/resources/main/soundFiles/*.opus /opt/bob-jr/soundFiles/
-COPY build/resources/main/soundFiles/percussion/readme.txt build/resources/main/soundFiles/percussion/*.mp3
+COPY build/resources/main/soundFiles/percussion/readme.txt build/resources/main/soundFiles/percussion/*.mp3 /opt/bob-jr/soundFiles/percussion/
 # copying logging to override default GCloud logging settings
 COPY logging.properties /app/logging.properties
 ENV GRPC_XDS_BOOTSTRAP=""

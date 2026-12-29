@@ -7,17 +7,17 @@ import com.google.api.gax.rpc.UnaryCallable;
 import com.google.cloud.texttospeech.v1.*;
 import com.google.cloud.texttospeech.v1.stub.TextToSpeechStub;
 import com.google.protobuf.ByteString;
+import discord4j.core.object.entity.Member;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests our own text to speech logic against a fake Google client: no network or credentials needed.
@@ -25,28 +25,30 @@ import static org.junit.jupiter.api.Assertions.*;
 public class TextToSpeechTest {
 
     private final FakeStub google = new FakeStub();
-    @TempDir
-    Path tempDir;
-    private File outputFile;
+    private final Member member = mock(Member.class);
     private TextToSpeech textToSpeech;
 
     @BeforeEach
     public void setup() {
-        outputFile = tempDir.resolve("output.opus").toFile();
-        textToSpeech = new TextToSpeech(TextToSpeechClient.create(google), outputFile);
+        textToSpeech = new TextToSpeech(TextToSpeechClient.create(google));
     }
 
     @Test
-    public void synthesizeWritesReturnedAudioToFile() throws IOException {
-        final String location = textToSpeech.synthesizeText(null, "hello");
-
-        assertEquals(outputFile.getPath(), location);
-        assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(outputFile.toPath()));
+    public void synthesizeWritesReturnedAudioToItsOwnFile() throws IOException {
+        final Path first = textToSpeech.synthesizeText(member, "hello");
+        final Path second = textToSpeech.synthesizeText(member, "hello again");
+        try {
+            assertNotEquals(first, second);
+            assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(first));
+        } finally {
+            Files.delete(first);
+            Files.delete(second);
+        }
     }
 
     @Test
-    public void synthesizeSendsTextWithDefaultVoice() {
-        textToSpeech.synthesizeText("hello");
+    public void synthesizeSendsTextWithDefaultVoice() throws IOException {
+        Files.delete(textToSpeech.synthesizeText(member, "hello"));
 
         final var defaults = new MemberVoiceConfig();
         assertEquals("hello", google.synthesizeRequest.getInput().getText());
@@ -79,6 +81,14 @@ public class TextToSpeechTest {
         assertEquals("voice-a", config.getVoiceSelectionParams().getName());
         assertEquals(2.5, config.getAudioConfig().getPitch());
         assertEquals(1.5, config.getAudioConfig().getSpeakingRate());
+    }
+
+    @Test
+    public void languageFollowsTheChosenVoice() {
+        final var voice = textToSpeech.setMemberVoiceConfig(member, null, "cmn-CN-Chirp3-HD-Achernar", null, null).getVoiceSelectionParams();
+
+        assertEquals("cmn-CN", voice.getLanguageCode());
+        assertEquals("cmn-CN-Chirp3-HD-Achernar", voice.getName());
     }
 
     private static class FakeStub extends TextToSpeechStub {

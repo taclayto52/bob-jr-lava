@@ -13,7 +13,7 @@ public class LavaPlayerAudioProvider extends AudioProvider {
     private final AudioPlayer announcementPlayer;
     private final MutableAudioFrame frame = new MutableAudioFrame();
 
-    public LavaPlayerAudioProvider(final AudioPlayer player, AudioPlayer announcementPlayer) {
+    public LavaPlayerAudioProvider(final AudioPlayer player, final AudioPlayer announcementPlayer) {
         super(ByteBuffer.allocate(StandardAudioDataFormats.DISCORD_OPUS.maximumChunkSize()));
 
         frame.setBuffer(getBuffer());
@@ -23,12 +23,9 @@ public class LavaPlayerAudioProvider extends AudioProvider {
 
     @Override
     public boolean provide() {
-        boolean didProvide;
-        if (player.isPaused()) {
-            didProvide = announcementPlayer.provide(frame);
-        } else {
-            didProvide = player.provide(frame);
-        }
+        // music only advances when it's read, so leaving it unread during an announcement pauses it
+        final AudioPlayer activePlayer = announcementPlayer.getPlayingTrack() != null ? announcementPlayer : player;
+        final boolean didProvide = activePlayer.provide(frame);
 
         if (didProvide) {
             getBuffer().flip();

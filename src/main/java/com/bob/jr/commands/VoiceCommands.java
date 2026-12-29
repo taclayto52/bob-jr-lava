@@ -5,21 +5,18 @@ import com.bob.jr.interfaces.ApplicationCommandInterface;
 import com.bob.jr.utils.LimitsHelper;
 import com.bob.jr.utils.RegexHelper;
 import com.bob.jr.utils.ServerResources;
+import com.bob.jr.utils.UserFacingException;
 import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEvent;
-import discord4j.core.object.VoiceState;
 import discord4j.core.object.command.ApplicationCommand;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.command.ApplicationCommandOption;
 import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
-import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.discordjson.json.ApplicationCommandOptionData;
 import discord4j.discordjson.json.ApplicationCommandRequest;
 import discord4j.discordjson.json.ImmutableApplicationCommandOptionChoiceData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -31,11 +28,11 @@ import java.util.Optional;
 import static com.bob.jr.utils.ApplicationCommandUtil.deferThenReply;
 import static com.bob.jr.utils.ApplicationCommandUtil.findApplicationOption;
 import static com.bob.jr.utils.ApplicationCommandUtil.getApplicationOptionString;
+import static com.bob.jr.utils.ApplicationCommandUtil.getMember;
 
 public class VoiceCommands implements CommandRegistrar {
 
     private final ServerResources serverResources;
-    private final CommandStore commandStore;
     private final Logger logger = LoggerFactory.getLogger(VoiceCommands.class.getName());
     private final Map<String, ApplicationCommandInterface> voiceCommandMap = new HashMap<>();
     private final String TTS_COMMAND_HOOK = "tts";
@@ -49,12 +46,11 @@ public class VoiceCommands implements CommandRegistrar {
     private static final String PITCH_COMMAND_OPTION_UP = "pitch_up";
     private static final String PITCH_COMMAND_OPTION_DOWN = "pitch_down";
 
-    public VoiceCommands(ServerResources serverResources, CommandStore commandStore) {
+    public VoiceCommands(ServerResources serverResources) {
         this.serverResources = serverResources;
-        this.commandStore = commandStore;
     }
 
-    public Disposable registerPitchCommand() {
+    private ApplicationCommandRequest registerPitchCommand() {
         final var pitchUpOption = ImmutableApplicationCommandOptionChoiceData.builder()
                 .name(PITCH_COMMAND_OPTION_UP)
                 .value(PITCH_COMMAND_OPTION_UP).build();
@@ -76,10 +72,10 @@ public class VoiceCommands implements CommandRegistrar {
                 .build();
 
         voiceCommandMap.put(PITCH_COMMAND_HOOK, this::pitchCommand);
-        return commandStore.registerCommand(pitchApplicationCommand);
+        return pitchApplicationCommand;
     }
 
-    public Disposable registerTtsCommand() {
+    private ApplicationCommandRequest registerTtsCommand() {
         final var playCommandOption = ApplicationCommandOptionData.builder()
                 .name(TTS_COMMAND_TEXT_OPTION)
                 .description("Text to turn to speech.")
@@ -90,15 +86,15 @@ public class VoiceCommands implements CommandRegistrar {
         final ApplicationCommandRequest ttsApplicationCommand = ApplicationCommandRequest.builder()
                 .name(TTS_COMMAND_HOOK)
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
-                .description("Play an audio source")
+                .description("Say something in your voice channel")
                 .addAllOptions(List.of(playCommandOption))
                 .build();
 
         voiceCommandMap.put(TTS_COMMAND_HOOK, this::ttsCommand);
-        return commandStore.registerCommand(ttsApplicationCommand);
+        return ttsApplicationCommand;
     }
 
-    public Disposable registerVoicesCommand() {
+    private ApplicationCommandRequest registerVoicesCommand() {
         final var voicesLanguageOption = ApplicationCommandOptionData.builder()
                 .name(VOICES_COMMAND_LANGUAGE_OPTION)
                 .description("Language to list voices in (defaults to us_en).")
@@ -114,7 +110,7 @@ public class VoiceCommands implements CommandRegistrar {
                 .build();
 
         voiceCommandMap.put(VOICES_COMMAND_HOOK, this::voicesCommand);
-        return commandStore.registerCommand(voicesApplicationCommand);
+        return voicesApplicationCommand;
     }
 
     public Mono<Void> voicesCommand(Intent intent) {
@@ -183,7 +179,7 @@ public class VoiceCommands implements CommandRegistrar {
     }
 
     public Mono<Void> pitchCommand(final ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        final var member = getMember(applicationCommandInteractionEvent);
         // the registered choices are "pitch_up" and "pitch_down"; pitchFunction expects "up" and "down"
         final var pitchValue = findApplicationOption(applicationCommandInteractionEvent, PITCH_COMMAND_SET_OPTION)
                 .map(ApplicationCommandInteractionOptionValue::asString)
@@ -273,36 +269,27 @@ public class VoiceCommands implements CommandRegistrar {
     }
 
     public Mono<Void> ttsCommand(ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        final var member = getMember(applicationCommandInteractionEvent);
 
         final var text = getApplicationOptionString(applicationCommandInteractionEvent, TTS_COMMAND_TEXT_OPTION);
         return deferThenReply(applicationCommandInteractionEvent, ttsFunction(member, text, true).thenReturn("Playing TTS"));
     }
 
     public Mono<Void> ttsFunction(Member member, String tts, boolean joinChannel) {
-        final Mono<Void> joinMono = joinChannel ?
-                member.getVoiceState()
-                        .flatMap(VoiceState::getChannel)
-                        .cast(VoiceChannel.class)
-                        .flatMap(serverResources::joinVoiceChannel)
-                        .then() :
-                Mono.empty();
-
-        return joinMono
-                .then(Mono.fromCallable(() -> serverResources.textToSpeech().synthesizeText(member, tts))
-                        .subscribeOn(Schedulers.boundedElastic()))
-                .doOnNext(fileLocation -> serverResources.audioPlayerManager().loadItem(fileLocation, serverResources.trackScheduler()))
-                .then();
+        if (tts == null || tts.isBlank()) {
+            return Mono.error(new UserFacingException("Tell me what to say."));
+        }
+        final Mono<Void> joinMono = joinChannel ? serverResources.joinMemberChannel(member) : Mono.empty();
+        return joinMono.then(Mono.defer(() -> serverResources.speak(member, tts)));
     }
 
+    @Override
     public Map<String, ApplicationCommandInterface> getApplicationCommandInterfaces() {
         return voiceCommandMap;
     }
 
     @Override
-    public Disposable registerCommands() {
-        return Flux.fromIterable(List.of(registerTtsCommand(), registerVoicesCommand(), registerPitchCommand()))
-                .doOnComplete(() -> logger.info("Finished registering {}", VoiceCommands.class.getName()))
-                .blockLast();
+    public List<ApplicationCommandRequest> getApplicationCommandRequests() {
+        return List.of(registerTtsCommand(), registerVoicesCommand(), registerPitchCommand());
     }
 }

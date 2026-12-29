@@ -5,72 +5,52 @@ import com.google.protobuf.ByteString;
 import discord4j.core.object.entity.Member;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.publisher.Mono;
 
-import java.io.*;
-import java.util.HashMap;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class TextToSpeech {
 
-    private static final Map<Member, MemberVoiceConfig> memberVoiceMap = new HashMap<>();
+    private final Map<Member, MemberVoiceConfig> memberVoiceMap = new ConcurrentHashMap<>();
     private final TextToSpeechClient textToSpeechClient;
     private final Logger logger = LoggerFactory.getLogger(TextToSpeech.class);
 
-    private final File outputFile;
-
     public TextToSpeech() throws IOException {
-        this(TextToSpeechClient.create(), new File("output.opus"));
+        this(TextToSpeechClient.create());
     }
 
-    public TextToSpeech(final TextToSpeechClient textToSpeechClient, final File outputFile) {
+    public TextToSpeech(final TextToSpeechClient textToSpeechClient) {
         this.textToSpeechClient = textToSpeechClient;
-        this.outputFile = outputFile;
     }
 
-    public Mono<String> synthesizeTextMono(final Member member, final String text) {
-        return Mono.just(synthesizeText(member, text));
-    }
-
-    public void synthesizeText(final String text) {
-        synthesizeText(null, text);
-    }
-
-    public String synthesizeText(final Member member, final String text) {
-        final MemberVoiceConfig memberVoiceConfig = member != null ? getMemberVoice(member) : new MemberVoiceConfig();
-
+    /**
+     * Speaks text in a member's voice.
+     *
+     * @return a new audio file, which the caller must delete
+     */
+    public Path synthesizeText(final Member member, final String text) throws IOException {
+        final MemberVoiceConfig memberVoiceConfig = getMemberVoice(member);
         final SynthesisInput input = SynthesisInput.newBuilder().setText(text).build();
-        final VoiceSelectionParams voice = memberVoiceConfig.getVoiceSelectionParams();
-        final AudioConfig audioConfig = memberVoiceConfig.getAudioConfig();
 
-        final SynthesizeSpeechResponse response = textToSpeechClient.synthesizeSpeech(input, voice, audioConfig);
-
-        final ByteString audioContents = response.getAudioContent();
-
-        if (response.getAudioContent().isEmpty()) {
-            return this.getClass().getClassLoader().getResource("/soundFiles/oom.opus").getFile();
+        final ByteString audio = textToSpeechClient
+                .synthesizeSpeech(input, memberVoiceConfig.getVoiceSelectionParams(), memberVoiceConfig.getAudioConfig())
+                .getAudioContent();
+        if (audio.isEmpty()) {
+            throw new IOException("Google returned no audio");
         }
 
-        var fileLocation = outputFile.getPath();
-        try (final var out = new FileOutputStream(outputFile)) {
-            out.write(audioContents.toByteArray());
-            logger.info("Audio content written to file {}", fileLocation);
+        // one file per request, so people speaking at the same time can't overwrite each other
+        final Path file = Files.createTempFile("bob-jr-tts-", ".opus");
+        try {
+            return Files.write(file, audio.toByteArray());
         } catch (final IOException e) {
-            logger.error("IOError during text synthesis: {}", e.getMessage());
+            Files.deleteIfExists(file);
+            throw e;
         }
-
-        if (fileLocation.isEmpty()) {
-            try {
-                fileLocation = this.getClass().getClassLoader().getResource("/soundFiles/ERROR.opus").getFile();
-            } catch (final NullPointerException npe) {
-                logger.error("Error getting error sound file: {}", npe.getMessage());
-                fileLocation = null;
-            }
-
-        }
-
-        return fileLocation;
     }
 
     public String getListOfVoices(final String language) {
@@ -97,8 +77,7 @@ public class TextToSpeech {
     }
 
     public MemberVoiceConfig getMemberVoice(final Member member) {
-        final Optional<MemberVoiceConfig> optionalMemberVoiceConfig = Optional.ofNullable(memberVoiceMap.putIfAbsent(member, new MemberVoiceConfig()));
-        return optionalMemberVoiceConfig.orElse(memberVoiceMap.get(member));
+        return memberVoiceMap.computeIfAbsent(member, key -> new MemberVoiceConfig());
     }
 
     public String getMemberVoiceString(final Member member) {

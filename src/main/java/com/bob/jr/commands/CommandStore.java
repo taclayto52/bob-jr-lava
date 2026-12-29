@@ -7,7 +7,6 @@ import discord4j.discordjson.json.ApplicationCommandData;
 import discord4j.discordjson.json.ApplicationCommandRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -48,26 +47,23 @@ public class CommandStore {
         return Mono.just(commandsRegistered);
     }
 
-    public Disposable registerCommand(ApplicationCommandRequest applicationCommandRequest) {
-        final var matchedRegisteredCommands = commandsRegistered.stream()
-                .filter(applicationCommandData -> applicationCommandData.name().equals(applicationCommandRequest.name()))
-                .count();
-        if (matchedRegisteredCommands > 0) {
-            logger.info(String.format("command with name: '%s' already registered", applicationCommandRequest.name()));
-            return Mono.empty().subscribe();
-        }
-
-        logger.info("Registering command {}", applicationCommandRequest.name());
-        return gatewayDiscordClient
+    /**
+     * Makes Discord's commands match these exactly: edited ones are updated and any others are removed.
+     * If that fails, the bot carries on with the commands Discord already has.
+     */
+    public void replaceCommands(final List<ApplicationCommandRequest> requests) {
+        gatewayDiscordClient
                 .getRestClient().getApplicationService()
-                .createGlobalApplicationCommand(applicationId.asLong(), applicationCommandRequest)
-                .doOnSuccess(applicationCommandData -> {
-                    logger.info(String.format("Registered application command %s", applicationCommandData.name()));
-                    commandsRegistered.add(applicationCommandData);
+                .bulkOverwriteGlobalApplicationCommand(applicationId.asLong(), requests)
+                .collectList()
+                .doOnNext(commands -> {
+                    logger.info("Registered {} application commands", commands.size());
+                    commandsRegistered.clear();
+                    commandsRegistered.addAll(commands);
                 })
                 .doOnError(BobJr::logThrowableAndPrintStackTrace)
                 .onErrorComplete()
-                .subscribe();
+                .block();
     }
 
     public void deregisterCommand(List<String> commandNames) {

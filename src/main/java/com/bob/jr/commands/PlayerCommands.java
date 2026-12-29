@@ -4,20 +4,17 @@ import com.bob.jr.Intent;
 import com.bob.jr.channelevents.ChannelWatcher;
 import com.bob.jr.interfaces.ApplicationCommandInterface;
 import com.bob.jr.utils.ServerResources;
+import com.bob.jr.utils.UserFacingException;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
+import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ApplicationCommandInteractionEvent;
-import discord4j.core.object.VoiceState;
 import discord4j.core.object.command.ApplicationCommand;
 import discord4j.core.object.command.ApplicationCommandOption;
 import discord4j.core.object.entity.Member;
-import discord4j.core.object.entity.channel.MessageChannel;
-import discord4j.core.object.entity.channel.VoiceChannel;
 import discord4j.discordjson.json.ApplicationCommandOptionData;
 import discord4j.discordjson.json.ApplicationCommandRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.Disposable;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.*;
@@ -30,8 +27,8 @@ import static com.bob.jr.utils.LimitsHelper.PLAYLIST_RETURN_LIMIT;
 public class PlayerCommands implements CommandRegistrar {
 
     private final ServerResources serverResources;
-    private final CommandStore commandStore;
     private final Map<String, ApplicationCommandInterface> playerCommandMap = new HashMap<>();
+    private static final int TITLE_LIMIT = 200;
     private final String PLAY_COMMAND_HOOK = "play";
     private final String SEARCH_COMMAND_HOOK = "search";
     private final String PLAYLIST_COMMAND_HOOK = "playlist";
@@ -57,12 +54,11 @@ public class PlayerCommands implements CommandRegistrar {
             .required(false)
             .build();
 
-    public PlayerCommands(final ServerResources serverResources, final CommandStore commandStore) {
+    public PlayerCommands(final ServerResources serverResources) {
         this.serverResources = serverResources;
-        this.commandStore = commandStore;
     }
 
-    public Disposable registerPlayCommand() {
+    private ApplicationCommandRequest registerPlayCommand() {
         final var playCommandOption = ApplicationCommandOptionData.builder()
                 .name(PLAY_COMMAND_SOURCE_OPTION)
                 .description("URL to audio source")
@@ -78,10 +74,10 @@ public class PlayerCommands implements CommandRegistrar {
                 .build();
 
         playerCommandMap.put(PLAY_COMMAND_HOOK, this::playCommand);
-        return commandStore.registerCommand(playApplicationCommand);
+        return playApplicationCommand;
     }
 
-    public Disposable registerSearchCommand() {
+    private ApplicationCommandRequest registerSearchCommand() {
         final var searchCommandOption = ApplicationCommandOptionData.builder()
                 .name(SEARCH_COMMAND_TERM_OPTION)
                 .description("Term to search for")
@@ -96,10 +92,10 @@ public class PlayerCommands implements CommandRegistrar {
                 .build();
 
         playerCommandMap.put(SEARCH_COMMAND_HOOK, this::searchCommand);
-        return commandStore.registerCommand(searchApplicationCommand);
+        return searchApplicationCommand;
     }
 
-    public Disposable registerPlaylistCommand() {
+    private ApplicationCommandRequest registerPlaylistCommand() {
         final ApplicationCommandRequest playlistApplicationCommand = ApplicationCommandRequest.builder()
                 .name(PLAYLIST_COMMAND_HOOK)
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
@@ -107,10 +103,10 @@ public class PlayerCommands implements CommandRegistrar {
                 .build();
 
         playerCommandMap.put(PLAYLIST_COMMAND_HOOK, this::playlistCommand);
-        return commandStore.registerCommand(playlistApplicationCommand);
+        return playlistApplicationCommand;
     }
 
-    public Disposable registerVolumeCommand() {
+    private ApplicationCommandRequest registerVolumeCommand() {
         final ApplicationCommandRequest volumeApplicationCommand = ApplicationCommandRequest.builder()
                 .name(VOLUME_COMMAND_HOOK)
                 .type(ApplicationCommand.Type.CHAT_INPUT.getValue())
@@ -119,7 +115,7 @@ public class PlayerCommands implements CommandRegistrar {
                 .build();
 
         playerCommandMap.put(VOLUME_COMMAND_HOOK, this::volumeCommand);
-        return commandStore.registerCommand(volumeApplicationCommand);
+        return volumeApplicationCommand;
     }
 
     public Mono<Void> volumeCommand(final Intent intent) {
@@ -127,7 +123,7 @@ public class PlayerCommands implements CommandRegistrar {
         final Integer volume = volumeString != null ? Integer.valueOf(volumeString.split(" ")[0]) : null;
 
         return intent.messageCreateEvent().getMessage().getChannel()
-                .flatMap(channel -> channel.createMessage(volumeFunction(volume)))
+                .flatMap(channel -> channel.createMessage(volumeFunction(intent.messageCreateEvent().getGuildId().orElseThrow(), volume)))
                 .then();
     }
 
@@ -136,19 +132,20 @@ public class PlayerCommands implements CommandRegistrar {
                 .map(value -> (int) value.asLong())
                 .orElse(null);
 
-        return applicationCommandInteractionEvent.reply(volumeFunction(volume)).then();
+        return applicationCommandInteractionEvent.reply(volumeFunction(getGuildId(applicationCommandInteractionEvent), volume)).then();
     }
 
-    private String volumeFunction(final Integer volume) {
+    private String volumeFunction(final Snowflake guildId, final Integer volume) {
+        final var scheduler = serverResources.scheduler(guildId);
         if (volume != null) {
-            serverResources.audioPlayer().setVolume(volume);
+            scheduler.setVolume(volume);
         }
-        return String.format("Volume set at %s", serverResources.audioPlayer().getVolume());
+        return String.format("Volume set at %s", scheduler.getVolume());
     }
 
     public Mono<Void> playCommand(final Intent intent) {
         return Mono.justOrEmpty(intent.messageCreateEvent().getMember())
-                .flatMap(member -> playCommandFunction(member, intent, true))
+                .flatMap(member -> playCommandFunction(member, intent.intentContext(), true))
                 .then();
     }
 
@@ -167,27 +164,29 @@ public class PlayerCommands implements CommandRegistrar {
             joinChannel.set(true);
         }
 
-        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        final var member = getMember(applicationCommandInteractionEvent);
         return deferThenReply(applicationCommandInteractionEvent,
-                playCommandFunction(member, playCommandSourceUrl, joinChannel.get()).thenReturn("\uD83C\uDFB5\uD83C\uDFB5"));
+                playCommandFunction(member, playCommandSourceUrl, joinChannel.get()).map(PlayerCommands::nowPlaying));
     }
 
-    public Mono<Void> playCommandFunction(final Member member, final Intent intent, final boolean joinChannel) {
-        return playCommandFunction(member, intent.intentContext(), joinChannel);
+    /**
+     * @return the title of the track that started
+     */
+    public Mono<String> playCommandFunction(final Member member, final String source, final boolean joinChannel) {
+        if (source == null || source.isBlank()) {
+            return Mono.error(new UserFacingException("Tell me what to play."));
+        }
+        final var guildId = member.getGuildId();
+        final Mono<Void> prePlayMono = joinChannel ?
+                serverResources.joinMemberChannel(member) :
+                serverResources.connectedChannelId(guildId)
+                        .switchIfEmpty(Mono.error(() -> new UserFacingException("I'm not in a voice channel.")))
+                        .then();
+        return prePlayMono.then(Mono.defer(() -> serverResources.playMusic(guildId, checkAndHandleFile(source))));
     }
 
-    public Mono<Void> playCommandFunction(final Member member, final String sourceUrl, final boolean joinChannel) {
-        final var prePlayMono = joinChannel ?
-                member.getVoiceState().flatMap(VoiceState::getChannel)
-                        .cast(VoiceChannel.class)
-                        .flatMap(serverResources::joinVoiceChannel) :
-                Mono.empty();
-        return prePlayMono
-                .doOnSuccess(voided -> {
-                    final var resourceLocation = checkAndHandleFile(sourceUrl);
-                    serverResources.audioPlayerManager().loadItem(resourceLocation, serverResources.trackScheduler());
-                })
-                .then();
+    private static String nowPlaying(final String title) {
+        return "\uD83C\uDFB5 " + title.substring(0, Math.min(title.length(), TITLE_LIMIT));
     }
 
     public Mono<Void> searchCommand(final Intent intent) {
@@ -204,36 +203,27 @@ public class PlayerCommands implements CommandRegistrar {
             return applicationCommandInteractionEvent.reply("❌No search term provided ❌").then();
         }
 
-        final var member = applicationCommandInteractionEvent.getInteraction().getMember().orElseThrow();
+        final var member = getMember(applicationCommandInteractionEvent);
         return deferThenReply(applicationCommandInteractionEvent,
-                searchCommandFunction(member, searchCommandTerm, true).thenReturn("\uD83C\uDFB5\uD83C\uDFB5"));
+                searchCommandFunction(member, searchCommandTerm, true).map(PlayerCommands::nowPlaying));
     }
 
-    public Mono<Void> searchCommandFunction(final Member member, final String searchTerm, final boolean joinChannel) {
-        final var preSearchMono = joinChannel ?
-                member.getVoiceState().flatMap(VoiceState::getChannel)
-                        .cast(VoiceChannel.class)
-                        .flatMap(serverResources::joinVoiceChannel) :
-                Mono.empty();
-
-        return preSearchMono
-                .doOnSuccess(voided -> serverResources.audioPlayerManager().loadItem(String.format("ytsearch:%s", searchTerm), serverResources.trackScheduler()))
-                .then();
+    public Mono<String> searchCommandFunction(final Member member, final String searchTerm, final boolean joinChannel) {
+        if (searchTerm == null || searchTerm.isBlank()) {
+            return Mono.error(new UserFacingException("Tell me what to search for."));
+        }
+        return playCommandFunction(member, "ytsearch:" + searchTerm, joinChannel);
     }
 
     public Mono<Void> rickRoll(final Intent intent) {
         return Mono.justOrEmpty(intent.messageCreateEvent().getMember())
-                .flatMap(Member::getVoiceState)
-                .flatMap(VoiceState::getChannel)
-                .doOnSuccess(connection -> serverResources.audioPlayerManager().loadItem("https://www.youtube.com/watch?v=dQw4w9WgXcQ", serverResources.trackScheduler()))
+                .flatMap(member -> playCommandFunction(member, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", false))
                 .then();
     }
 
     public Mono<Void> roll(final Intent intent) {
         return Mono.justOrEmpty(intent.messageCreateEvent().getMember())
-                .flatMap(Member::getVoiceState)
-                .flatMap(VoiceState::getChannel)
-                .doOnSuccess(connection -> serverResources.audioPlayerManager().loadItem("https://www.youtube.com/watch?v=zkffTdbGI08", serverResources.trackScheduler()))
+                .flatMap(member -> playCommandFunction(member, "https://www.youtube.com/watch?v=zkffTdbGI08", false))
                 .then();
     }
 
@@ -248,35 +238,30 @@ public class PlayerCommands implements CommandRegistrar {
             }
         }
         final var context = checkAndHandleFile(splitIntent[0]);
-        ChannelWatcher.playAnnouncementTrack(context, trackStartTime, serverResources);
-        return Mono.empty();
+        return ChannelWatcher.playClip(intent.messageCreateEvent().getGuildId().orElseThrow(), context, trackStartTime, serverResources);
     }
 
     public Mono<Void> playlistCommand(final ApplicationCommandInteractionEvent applicationCommandInteractionEvent) {
-        final var messageChannel = applicationCommandInteractionEvent.getInteraction().getChannel().block();
-        return Mono.just(playlistCommandFunction(messageChannel))
-                .flatMap(applicationCommandInteractionEvent::reply)
-                .then();
+        return applicationCommandInteractionEvent.reply(playlistCommandFunction(getGuildId(applicationCommandInteractionEvent)));
     }
 
     public Mono<Void> playlistCommand(final Intent intent) {
-        final var messageChannel = intent.messageCreateEvent().getMessage().getChannel().block();
-        return Mono.just(playlistCommandFunction(messageChannel))
-                .flatMap(messageChannel::createMessage)
+        final var reply = playlistCommandFunction(intent.messageCreateEvent().getGuildId().orElseThrow());
+        return intent.messageCreateEvent().getMessage().getChannel()
+                .flatMap(channel -> channel.createMessage(reply))
                 .then();
     }
 
-    public String playlistCommandFunction(final MessageChannel messageChannel) {
-        final var scheduler = serverResources.trackScheduler();
-        final var player = serverResources.audioPlayer();
-
-        final List<AudioTrack> audioTrackList = scheduler.getAudioTracks();
+    public String playlistCommandFunction(final Snowflake guildId) {
+        final var scheduler = serverResources.scheduler(guildId);
+        final Optional<AudioTrack> playingTrack = scheduler.getPlayingTrack();
+        final List<AudioTrack> audioTrackList = scheduler.getQueuedTracks();
         final StringBuilder printString = new StringBuilder();
-        if (audioTrackList.isEmpty() && Optional.ofNullable(player.getPlayingTrack()).isEmpty()) {
+        if (audioTrackList.isEmpty() && playingTrack.isEmpty()) {
             printString.append(":no_mouth: No playlist currently set");
         } else {
-            if (Optional.ofNullable(player.getPlayingTrack()).isPresent()) {
-                printString.append(String.format(":loud_sound: **Currently playing:** %s%n", player.getPlayingTrack().getInfo().title));
+            if (playingTrack.isPresent()) {
+                printString.append(String.format(":loud_sound: **Currently playing:** %s%n", playingTrack.get().getInfo().title));
             }
             for (int i = 0; i < audioTrackList.size(); i++) {
                 final String appendString = String.format("%d: %s%n", i + 1, audioTrackList.get(i).getInfo().title);
@@ -292,6 +277,7 @@ public class PlayerCommands implements CommandRegistrar {
         return printString.toString();
     }
 
+    @Override
     public Map<String, ApplicationCommandInterface> getApplicationCommandInterfaces() {
         return playerCommandMap;
     }
@@ -308,9 +294,7 @@ public class PlayerCommands implements CommandRegistrar {
     }
 
     @Override
-    public Disposable registerCommands() {
-        return Flux.fromIterable(List.of(registerPlaylistCommand(), registerPlayCommand(), registerSearchCommand(), registerVolumeCommand()))
-                .doOnComplete(() -> logger.info("Finished registering {}", PlayerCommands.class.getName()))
-                .blockLast();
+    public List<ApplicationCommandRequest> getApplicationCommandRequests() {
+        return List.of(registerPlaylistCommand(), registerPlayCommand(), registerSearchCommand(), registerVolumeCommand());
     }
 }
